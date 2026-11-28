@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/contracts/model-package/0.1.0/golden-suite.schema.json",
+  "title": "EdgeALPR Golden Test Suite",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "tolerances", "cases"],
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "const": "0.1.0"
+    },
+    "tolerances": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32"],
+      "properties": {
+        "fp32": { "$ref": "#/$defs/tolerance" },
+        "int8": { "$ref": "#/$defs/tolerance" }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/goldenCase" }
+    }
+  },
+  "$defs": {
+    "tolerance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["atol", "rtol"],
+      "properties": {
+        "atol": { "type": "number", "minimum": 0.0 },
+        "rtol": { "type": "number", "minimum": 0.0 }
+      }
+    },
+    "relativeNpyFile": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.npy$"
+    },
+    "goldenCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "role", "precision", "input", "outputs"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["detector", "ocr"]
+        },
+        "precision": {
+          "type": "string",
+          "enum": ["fp32", "int8"]
+        },
+        "input": { "$ref": "#/$defs/relativeNpyFile" },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/relativeNpyFile" }
+        }
+      }
+    }
+  }
+}
