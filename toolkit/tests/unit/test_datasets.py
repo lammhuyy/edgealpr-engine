@@ -191,3 +191,22 @@ def test_negative_dataset_and_label_validation(
             charset=tuple(DEFAULT_OCR_CHARSET),
             blank_token_index=0,
         )
+
+    # Empty per-sample OCR ground-truth text
+    empty_ocr_sample_eval = tmp_path / "empty_ocr_sample_eval"
+    shutil.copytree(ocr_eval, empty_ocr_sample_eval)
+    empty_sample_labels = json.loads(
+        (empty_ocr_sample_eval / "labels.json").read_text(encoding="utf-8")
+    )
+    empty_sample_labels["samples"]["eval_01.png"] = {"text": ""}
+    (empty_ocr_sample_eval / "labels.json").write_text(
+        json.dumps(empty_sample_labels), encoding="utf-8"
+    )
+    with pytest.raises(InputValidationError, match="eval_01\\.png"):
+        load_and_validate_datasets(
+            ocr_calib,
+            empty_ocr_sample_eval,
+            role="ocr",
+            charset=tuple(DEFAULT_OCR_CHARSET),
+            blank_token_index=0,
+        )

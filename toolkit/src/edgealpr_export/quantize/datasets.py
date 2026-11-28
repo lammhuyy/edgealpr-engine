@@ -281,6 +281,10 @@ def load_and_validate_datasets(
     total_chars = 0
     for rec in eval_images:
         text = str(samples_map[rec.rel_path]["text"])
+        if not text:
+            raise InputValidationError(
+                f"OCR ground-truth text for {rec.rel_path!r} must not be empty."
+            )
         bad_chars = [ch for ch in text if ch not in allowed_tokens]
         if bad_chars:
             raise InputValidationError(

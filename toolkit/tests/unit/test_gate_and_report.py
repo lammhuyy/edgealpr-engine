@@ -17,6 +17,7 @@ from edgealpr_export.report.gate import evaluate_accuracy_gate
 from edgealpr_export.report.generator import (
     build_accuracy_report,
     compute_model_size_comparison,
+    format_report_summary,
     write_accuracy_report,
 )
 from edgealpr_export.types import (
@@ -125,6 +126,39 @@ def test_build_and_write_accuracy_report_for_pass_and_fail(tmp_path: Path) -> No
         host_cpu_latency=latency,
     )
     assert report.releasable is False
+    fail_summary = format_report_summary(report)
+    assert "gate=FAIL" in fail_summary
+    assert "drop=0.0700>max=0.0200" in fail_summary
+    assert "<=" not in fail_summary
+
+    passing_gate = evaluate_accuracy_gate(
+        role="detector",
+        fp32_metrics=DetectorAccuracyMetrics(map_50=0.92),
+        int8_metrics=DetectorAccuracyMetrics(map_50=0.91),
+        max_map_drop=0.02,
+    )
+    passing_report = build_accuracy_report(
+        role="detector",
+        fp32_model_sha256="a" * 64,
+        int8_model_sha256="b" * 64,
+        calibration_dataset_hash="c" * 64,
+        eval_dataset_hash="d" * 64,
+        quantization_config=QuantizationConfig(op_types_to_quantize=("Conv", "Relu")),
+        fp32_metrics=DetectorAccuracyMetrics(map_50=0.92),
+        int8_metrics=DetectorAccuracyMetrics(map_50=0.91),
+        gate=passing_gate,
+        model_size=size_cmp,
+        host_cpu_latency=latency,
+    )
+    model_dest = tmp_path / "detector.int8.onnx"
+    pass_summary = format_report_summary(passing_report, int8_model_path=model_dest)
+    assert str(model_dest) in pass_summary
+    assert "gate=PASS" in pass_summary
+    assert "<=" in pass_summary
+    assert "calib_hash=" in pass_summary
+    assert "eval_hash=" in pass_summary
+    assert "host_cpu_speedup=" in pass_summary
+
     out_report = tmp_path / "accuracy-report.json"
     write_accuracy_report(report, out_report)
     assert out_report.is_file()

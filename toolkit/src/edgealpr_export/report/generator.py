@@ -103,18 +103,24 @@ def write_accuracy_report(report: AccuracyReport, path: Path) -> None:
         fh.write(serialize_accuracy_report(report))
 
 
-def format_report_summary(report: AccuracyReport) -> str:
+def format_report_summary(
+    report: AccuracyReport,
+    *,
+    int8_model_path: Path | None = None,
+) -> str:
     """Format a concise human-readable summary of accuracy, size, latency, and gate status."""
     gate = report.gate
     status = "PASS" if gate.passed else "FAIL"
+    comparator = "<=" if gate.passed else ">"
+    path_segment = f" to {int8_model_path}" if int8_model_path is not None else ""
     return (
-        f"Quantized {report.role} INT8 ONNX "
+        f"Quantized {report.role} INT8 ONNX{path_segment} "
         f"(sha256={report.int8_model_sha256[:12]}..., "
         f"calib_hash={report.calibration_dataset_hash[:12]}..., "
         f"eval_hash={report.eval_dataset_hash[:12]}..., "
         f"gate={status} {gate.metric_name}: "
         f"fp32={gate.fp32_value:.4f} int8={gate.int8_value:.4f} "
-        f"drop={gate.observed_drop:.4f}<=max={gate.max_allowed_drop:.4f}, "
+        f"drop={gate.observed_drop:.4f}{comparator}max={gate.max_allowed_drop:.4f}, "
         f"size={report.model_size.fp32_bytes}->{report.model_size.int8_bytes}B "
         f"({report.model_size.reduction_percent:.1f}%), "
         f"host_cpu_speedup={report.host_cpu_latency.speedup_ratio:.2f}x, "

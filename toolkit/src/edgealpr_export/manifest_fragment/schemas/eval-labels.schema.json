@@ -76,7 +76,7 @@
       "additionalProperties": false,
       "required": ["text"],
       "properties": {
-        "text": { "type": "string" }
+        "text": { "type": "string", "minLength": 1 }
       }
     }
   }

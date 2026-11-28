@@ -226,3 +226,11 @@ Task: "T026 [P] [US3] Add unit tests in tests/unit/test_gate_and_report.py"
 - `[US#]` labels map each task directly to User Stories 1–5 in `specs/002-int8-quantization/spec.md`.
 - Keep all metric functions in `src/edgealpr_export/evaluate/metrics.py` small, single-purpose, and pure NumPy (`mypy --strict` clean).
 - Never store wall-clock timestamps or host CPU latency inside `manifest.int8.fragment.json` (preserve Constitution Principle I byte-identical manifests).
+
+---
+
+## Phase 9: Convergence
+
+- [X] T037 Detect non-finite (NaN/Inf) FP32 calibration outputs and quantized initializers during calibration in `src/edgealpr_export/quantize/quantizer.py` and add calibration non-finite tests in `tests/unit/test_quantizer.py` per FR-018 (partial)
+- [X] T038 Reject empty per-sample OCR ground-truth plate strings during pre-quantization validation in `src/edgealpr_export/quantize/datasets.py` and `src/edgealpr_export/manifest_fragment/schemas/eval-labels.schema.json` with unit tests in `tests/unit/test_datasets.py` per FR-019 (partial)
+- [X] T039 Include the emitted INT8 ONNX file path and accurate pass/fail comparison operator in `format_report_summary` in `src/edgealpr_export/report/generator.py` (wired from `src/edgealpr_export/cli.py`) with tests in `tests/unit/test_gate_and_report.py` per plan: contracts/cli-quantize-contract.md (partial)

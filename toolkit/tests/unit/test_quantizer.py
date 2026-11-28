@@ -7,13 +7,24 @@ from pathlib import Path
 import numpy as np
 import onnx
 import pytest
+from onnx import TensorProto, helper
+from PIL import Image
 
 from edgealpr_export.errors import QuantizationError
 from edgealpr_export.manifest_fragment.builder import load_fp32_fragment
 from edgealpr_export.manifest_fragment.provenance import compute_sha256
 from edgealpr_export.quantize.calibration import ImageCalibrationDataReader
-from edgealpr_export.quantize.quantizer import default_arm_qdq_config, quantize_fp32_to_int8
-from edgealpr_export.types import ImageFileRecord
+from edgealpr_export.quantize.quantizer import (
+    _validate_finite_initializers,
+    default_arm_qdq_config,
+    quantize_fp32_to_int8,
+)
+from edgealpr_export.types import (
+    ImageFileRecord,
+    InputTensorSpec,
+    LetterboxResizePolicy,
+    ScaleNormalization,
+)
 
 
 def _to_records(directory: Path) -> list[ImageFileRecord]:
@@ -169,3 +180,93 @@ def test_quantize_fp32_to_int8_is_deterministic_across_calibration_order(
         output_onnx_path=tmp_path / "run_b.int8.onnx",
     )
     assert art_a.sha256 == art_b.sha256
+
+
+def test_quantize_rejects_fp32_non_finite_during_calibration(tmp_path: Path) -> None:
+    """Models producing Inf or NaN on calibration inputs fail immediately with QuantizationError."""
+    img_path = tmp_path / "calib_nonzero.png"
+    Image.fromarray(np.full((16, 16, 3), 200, dtype=np.uint8), mode="RGB").save(img_path)
+    rec = ImageFileRecord(
+        rel_path="calib_nonzero.png",
+        abs_path=img_path,
+        sha256=compute_sha256(img_path),
+        size_bytes=img_path.stat().st_size,
+    )
+    spec = InputTensorSpec(
+        tensor_name="images",
+        shape=(1, 3, 16, 16),
+        dtype="float32",
+        layout="NCHW",
+        color_order="RGB",
+        normalization=ScaleNormalization(1.0 / 255.0),
+        resize_policy=LetterboxResizePolicy(114),
+    )
+
+    # Case 1: Overflows to Inf on non-zero calibration image (while 0 on all-zero dummy input).
+    w_inf = helper.make_tensor("w", TensorProto.FLOAT, [1, 3, 1, 1], [1.0, 1.0, 1.0])
+    big = helper.make_tensor("big", TensorProto.FLOAT, [1], [1e30])
+    g_inf = helper.make_graph(
+        [
+            helper.make_node("Conv", ["images", "w"], ["c1"]),
+            helper.make_node("Mul", ["c1", "big"], ["m1"]),
+            helper.make_node("Mul", ["m1", "big"], ["out"]),
+        ],
+        "inf_on_nonzero",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 16, 16])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 1, 16, 16])],
+        initializer=[w_inf, big],
+    )
+    inf_onnx = tmp_path / "inf.onnx"
+    onnx.save(
+        helper.make_model(g_inf, opset_imports=[helper.make_opsetid("", 17)], ir_version=9),
+        str(inf_onnx),
+    )
+    with pytest.raises(QuantizationError, match="non-finite"):
+        quantize_fp32_to_int8(
+            fp32_model_path=inf_onnx,
+            input_spec=spec,
+            calib_images=[rec],
+            output_onnx_path=tmp_path / "inf.int8.onnx",
+        )
+
+    # Case 2: Emits NaN during calibration.
+    w_nan = helper.make_tensor("w", TensorProto.FLOAT, [1, 3, 1, 1], [1.0, 1.0, 1.0])
+    nan_bias = helper.make_tensor("nan_bias", TensorProto.FLOAT, [1], [float("nan")])
+    g_nan = helper.make_graph(
+        [
+            helper.make_node("Conv", ["images", "w"], ["c1"]),
+            helper.make_node("Add", ["c1", "nan_bias"], ["out"]),
+        ],
+        "nan_graph",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 16, 16])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 1, 16, 16])],
+        initializer=[w_nan, nan_bias],
+    )
+    nan_onnx = tmp_path / "nan.onnx"
+    onnx.save(
+        helper.make_model(g_nan, opset_imports=[helper.make_opsetid("", 17)], ir_version=9),
+        str(nan_onnx),
+    )
+    with pytest.raises(QuantizationError, match="non-finite"):
+        quantize_fp32_to_int8(
+            fp32_model_path=nan_onnx,
+            input_spec=spec,
+            calib_images=[rec],
+            output_onnx_path=tmp_path / "nan.int8.onnx",
+        )
+
+
+def test_validate_finite_initializers_rejects_nan_and_inf() -> None:
+    """_validate_finite_initializers rejects float initializers containing NaN or Inf."""
+    for bad_name, bad_val in (("nan_scale", float("nan")), ("inf_scale", float("inf"))):
+        bad_init = helper.make_tensor(bad_name, TensorProto.FLOAT, [1], [bad_val])
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["x"], ["y"])],
+            "bad_init_graph",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            initializer=[bad_init],
+        )
+        proto = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
+        with pytest.raises(QuantizationError, match="non-finite"):
+            _validate_finite_initializers(proto)

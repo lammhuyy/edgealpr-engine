@@ -47,6 +47,7 @@ def test_quantize_cli_detector_and_ocr_happy_path(
         ],
     )
     assert res_det.exit_code == 0, res_det.output
+    assert str(det_out / "detector.int8.onnx") in res_det.output
     assert (det_out / "detector.int8.onnx").is_file()
     det_report = json.loads((det_out / "accuracy-report.json").read_text(encoding="utf-8"))
     validate_accuracy_report(det_report)
@@ -83,6 +84,7 @@ def test_quantize_cli_detector_and_ocr_happy_path(
         ],
     )
     assert res_ocr.exit_code == 0, res_ocr.output
+    assert str(ocr_out / "ocr.int8.onnx") in res_ocr.output
     assert (ocr_out / "ocr.int8.onnx").is_file()
     assert (ocr_out / "charset.txt").is_file()
     ocr_report = json.loads((ocr_out / "accuracy-report.json").read_text(encoding="utf-8"))

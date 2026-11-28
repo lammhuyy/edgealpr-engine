@@ -531,7 +531,7 @@ def _run_quantize(request: QuantizeRequest) -> None:
         validate_int8_manifest_fragment(int8_fragment.to_dict(), staging_dir)
         _commit_files_to_out(staged_files, request.out_dir)
 
-    typer.echo(format_report_summary(report))
+    typer.echo(format_report_summary(report, int8_model_path=request.out_dir / int8_filename))
 
 
 @app.command("quantize")

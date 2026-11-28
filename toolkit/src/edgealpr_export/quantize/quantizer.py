@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
+import numpy.typing as npt
 import onnx
 import onnxruntime as ort
 from onnxruntime.quantization import (
@@ -184,8 +185,8 @@ def _validate_standard_qdq_graph(model_proto: onnx.ModelProto) -> None:
         )
 
 
-def _smoke_test_cpu_inference(onnx_path: Path, input_spec: InputTensorSpec) -> None:
-    """Load the quantized model in CPU ONNX Runtime and verify finite inference output."""
+def _create_cpu_session(onnx_path: Path, *, error_context: str) -> ort.InferenceSession:
+    """Create a deterministic single-threaded CPUExecutionProvider ONNX Runtime session."""
     sess_options = ort.SessionOptions()
     sess_options.intra_op_num_threads = 1
     sess_options.inter_op_num_threads = 1
@@ -193,20 +194,93 @@ def _smoke_test_cpu_inference(onnx_path: Path, input_spec: InputTensorSpec) -> N
     sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
     try:
-        session = ort.InferenceSession(
+        return ort.InferenceSession(
             str(onnx_path),
             sess_options=sess_options,
             providers=["CPUExecutionProvider"],
         )
     except Exception as exc:
-        raise QuantizationError(
-            f"Quantized ONNX model failed to load on CPU ONNX Runtime: {exc}"
-        ) from exc
+        raise QuantizationError(f"{error_context}: {exc}") from exc
 
-    concrete_shape = tuple(dim if dim is not None else 1 for dim in input_spec.shape)
-    dummy = np.zeros(concrete_shape, dtype=np.float32)
+
+def _validate_fp32_calibration_outputs(
+    fp32_model_path: Path,
+    reader: ImageCalibrationDataReader,
+    sorted_calib: Sequence[ImageFileRecord],
+    input_name: str,
+) -> npt.NDArray[np.float32]:
+    """Run FP32 inference across calibration images and reject any NaN/Inf outputs."""
+    session = _create_cpu_session(
+        fp32_model_path,
+        error_context=f"FP32 ONNX model {fp32_model_path} failed to load on CPU ONNX Runtime",
+    )
+    reader.rewind()
+    first_calib_tensor: npt.NDArray[np.float32] | None = None
+
     try:
-        outputs = cast(list[object], session.run(None, {input_spec.tensor_name: dummy}))
+        for rec in sorted_calib:
+            batch = reader.get_next()
+            if batch is None:
+                raise QuantizationError(
+                    f"Calibration reader exhausted early before {rec.rel_path!r}."
+                )
+            if first_calib_tensor is None:
+                first_calib_tensor = batch[input_name]
+            try:
+                outputs = cast(list[object], session.run(None, batch))
+            except Exception as exc:
+                raise QuantizationError(
+                    f"FP32 ONNX model failed CPU inference during calibration on "
+                    f"{rec.rel_path!r}: {exc}"
+                ) from exc
+            if not outputs:
+                raise QuantizationError(
+                    f"FP32 ONNX model returned zero outputs during calibration on {rec.rel_path!r}."
+                )
+            for out_idx, out in enumerate(outputs):
+                arr = np.asarray(out)
+                if not bool(np.isfinite(arr).all()):
+                    raise QuantizationError(
+                        f"FP32 ONNX model produced non-finite (NaN or Inf) values in "
+                        f"output[{out_idx}] during calibration on {rec.rel_path!r}."
+                    )
+    finally:
+        reader.rewind()
+
+    if first_calib_tensor is None:
+        raise QuantizationError("Calibration image list must not be empty.")
+    return first_calib_tensor
+
+
+def _validate_finite_initializers(model_proto: onnx.ModelProto) -> None:
+    """Verify all floating-point initializers in the quantized ONNX model are finite."""
+    for init in model_proto.graph.initializer:
+        arr = onnx.numpy_helper.to_array(init)
+        if np.issubdtype(arr.dtype, np.floating) and not bool(np.isfinite(arr).all()):
+            raise QuantizationError(
+                f"Quantized ONNX model contains non-finite (NaN or Inf) initializer {init.name!r}."
+            )
+
+
+def _smoke_test_cpu_inference(
+    onnx_path: Path,
+    input_spec: InputTensorSpec,
+    sample_tensor: npt.NDArray[np.float32] | None = None,
+) -> None:
+    """Load the quantized model in CPU ONNX Runtime and verify finite inference output."""
+    session = _create_cpu_session(
+        onnx_path,
+        error_context="Quantized ONNX model failed to load on CPU ONNX Runtime",
+    )
+
+    if sample_tensor is not None:
+        smoke_input = sample_tensor
+    else:
+        concrete_shape = tuple(dim if dim is not None else 1 for dim in input_spec.shape)
+        smoke_input = np.zeros(concrete_shape, dtype=np.float32)
+
+    try:
+        outputs = cast(list[object], session.run(None, {input_spec.tensor_name: smoke_input}))
     except Exception as exc:
         raise QuantizationError(
             f"Quantized ONNX model failed CPU ONNX Runtime smoke inference: {exc}"
@@ -242,7 +316,14 @@ def quantize_fp32_to_int8(
         raise QuantizationError(f"Invalid FP32 ONNX model {fp32_model_path}: {exc}") from exc
 
     output_onnx_path.parent.mkdir(parents=True, exist_ok=True)
-    reader = ImageCalibrationDataReader(calib_images, input_spec)
+    sorted_calib = tuple(sorted(calib_images, key=lambda rec: (rec.sha256, rec.rel_path)))
+    reader = ImageCalibrationDataReader(sorted_calib, input_spec)
+    first_calib_tensor = _validate_fp32_calibration_outputs(
+        fp32_model_path,
+        reader,
+        sorted_calib,
+        input_spec.tensor_name,
+    )
 
     act_type = QuantType.QInt8 if cfg.activation_type == "QInt8" else QuantType.QUInt8
     wt_type = QuantType.QInt8 if cfg.weight_type == "QInt8" else QuantType.QUInt8
@@ -285,6 +366,7 @@ def quantize_fp32_to_int8(
     try:
         int8_proto = onnx.load(str(output_onnx_path))
         _canonicalize_quantized_onnx(int8_proto)
+        _validate_finite_initializers(int8_proto)
         _validate_standard_qdq_graph(int8_proto)
         onnx.checker.check_model(int8_proto, full_check=True)
         onnx.save_model(int8_proto, str(output_onnx_path))
@@ -293,7 +375,7 @@ def quantize_fp32_to_int8(
     except Exception as exc:
         raise QuantizationError(f"Quantized ONNX validation failed: {exc}") from exc
 
-    _smoke_test_cpu_inference(output_onnx_path, input_spec)
+    _smoke_test_cpu_inference(output_onnx_path, input_spec, sample_tensor=first_calib_tensor)
 
     if len(int8_proto.graph.input) != 1:
         raise QuantizationError(
