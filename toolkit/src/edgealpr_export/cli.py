@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
+import tempfile
 from enum import Enum
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +13,8 @@ from typing import Annotated
 import typer
 
 from edgealpr_export.errors import ExportError, InputValidationError
+from edgealpr_export.export.checkpoints import load_checkpoint
+from edgealpr_export.export.exporter import export_fp32_onnx
 from edgealpr_export.types import ExportRequest, ModelRole
 
 app = typer.Typer(
@@ -99,11 +103,36 @@ def build_export_request(
     )
 
 
+def _commit_staged_file(staged_path: Path, final_path: Path) -> None:
+    """Atomically commit a staged artifact into its destination directory."""
+    tmp_dest = final_path.parent / f".{final_path.name}.tmp"
+    try:
+        shutil.copy2(staged_path, tmp_dest)
+        os.replace(tmp_dest, final_path)
+    finally:
+        if tmp_dest.exists():
+            tmp_dest.unlink(missing_ok=True)
+
+
 def _run_export(request: ExportRequest) -> None:
     """Execute staged FP32 export, parity verification, and manifest commit."""
-    raise ExportError(
-        f"Export pipeline not yet implemented for role={request.role!r}; pending Phase 3 (US1)."
+    loaded = load_checkpoint(
+        request.weights_path,
+        expected_role=request.role,
+        config_path=request.config_path,
     )
+    onnx_filename = "detector.onnx" if request.role == "detector" else "ocr.onnx"
+
+    with tempfile.TemporaryDirectory(prefix="edgealpr-export-") as tmp_dir_str:
+        staging_dir = Path(tmp_dir_str)
+        staged_onnx = staging_dir / onnx_filename
+        export_fp32_onnx(loaded, staged_onnx)
+
+        request.out_dir.mkdir(parents=True, exist_ok=True)
+        final_onnx = request.out_dir / onnx_filename
+        _commit_staged_file(staged_onnx, final_onnx)
+
+    typer.echo(f"Exported {request.role} FP32 ONNX model to {final_onnx}")
 
 
 @app.callback()

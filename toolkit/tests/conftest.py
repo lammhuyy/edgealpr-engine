@@ -1,12 +1,23 @@
-"""Shared non-model test fixtures for edgealpr_export."""
+"""Shared test fixtures for edgealpr_export."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
+
+from edgealpr_export.export.models import LprNet, YoloxTiny
+
+DEFAULT_OCR_CHARSET: list[str] = [
+    "-",
+    *[str(d) for d in range(10)],
+    *[chr(code) for code in range(ord("A"), ord("Z") + 1)],
+]
 
 
 @pytest.fixture
@@ -82,3 +93,152 @@ def existing_regular_file(tmp_path: Path) -> Path:
     path = tmp_path / "not_a_directory"
     path.write_text("existing-file", encoding="utf-8")
     return path
+
+
+def detector_metadata_dict(
+    *,
+    input_hw: tuple[int, int] = (128, 128),
+    num_classes: int = 1,
+    act: Literal["relu", "silu"] = "relu",
+) -> dict[str, object]:
+    """Build deterministic metadata for a YOLOX-Tiny detector checkpoint."""
+    return {
+        "format_version": "1",
+        "role": "detector",
+        "arch": "yolox_tiny",
+        "arch_config": {"num_classes": num_classes, "act": act},
+        "spec": {
+            "input": {
+                "tensor_name": "images",
+                "shape": [1, 3, input_hw[0], input_hw[1]],
+                "dtype": "float32",
+                "layout": "NCHW",
+                "color_order": "RGB",
+                "normalization": {"scale": 1.0 / 255.0},
+                "resize_policy": {"mode": "letterbox", "pad_value": 114},
+            },
+            "output_semantics": {
+                "box_format": "xywh",
+                "coords_normalized": False,
+                "nms_applied": False,
+                "score_semantics": "objectness_times_class",
+            },
+            "postprocess": {
+                "conf_threshold": 0.35,
+                "nms_iou_threshold": 0.45,
+            },
+        },
+    }
+
+
+def ocr_metadata_dict(
+    *,
+    charset: list[str] | None = None,
+    blank_token_index: int = 0,
+) -> dict[str, object]:
+    """Build deterministic metadata for an LPRNet OCR checkpoint."""
+    effective_charset = list(charset) if charset is not None else list(DEFAULT_OCR_CHARSET)
+    return {
+        "format_version": "1",
+        "role": "ocr",
+        "arch": "lprnet",
+        "arch_config": {"num_classes": len(effective_charset), "dropout_rate": 0.0},
+        "spec": {
+            "input": {
+                "tensor_name": "plate_crop",
+                "shape": [None, 3, 24, 94],
+                "dtype": "float32",
+                "layout": "NCHW",
+                "color_order": "RGB",
+                "normalization": {"mean": [0.5, 0.5, 0.5], "std": [0.5, 0.5, 0.5]},
+                "resize_policy": {"mode": "stretch"},
+            },
+            "output_semantics": {
+                "score_semantics": "logit",
+            },
+            "postprocess": {
+                "charset": effective_charset,
+                "charset_file": "charset.txt",
+                "blank_token_index": blank_token_index,
+                "decoding": "ctc_greedy",
+            },
+        },
+    }
+
+
+def make_detector_checkpoint(
+    path: Path,
+    *,
+    input_hw: tuple[int, int] = (128, 128),
+    num_classes: int = 1,
+    act: Literal["relu", "silu"] = "relu",
+) -> Path:
+    """Create a deterministic synthetic YOLOX-Tiny detector checkpoint."""
+    torch.manual_seed(42)
+    model = YoloxTiny(num_classes=num_classes, act=act)
+    model.eval()
+    payload = detector_metadata_dict(input_hw=input_hw, num_classes=num_classes, act=act)
+    payload["state_dict"] = model.state_dict()
+    torch.save(payload, path)
+    return path
+
+
+def make_ocr_checkpoint(
+    path: Path,
+    *,
+    charset: list[str] | None = None,
+    blank_token_index: int = 0,
+) -> Path:
+    """Create a deterministic synthetic LPRNet OCR checkpoint."""
+    effective_charset = list(charset) if charset is not None else list(DEFAULT_OCR_CHARSET)
+    torch.manual_seed(42)
+    model = LprNet(num_classes=len(effective_charset), dropout_rate=0.0)
+    model.eval()
+    payload = ocr_metadata_dict(charset=effective_charset, blank_token_index=blank_token_index)
+    payload["state_dict"] = model.state_dict()
+    torch.save(payload, path)
+    return path
+
+
+@pytest.fixture
+def detector_checkpoint_path(tmp_path: Path) -> Path:
+    """Return path to a deterministic synthetic YOLOX-Tiny checkpoint."""
+    return make_detector_checkpoint(tmp_path / "yolox_tiny_detector.pt")
+
+
+@pytest.fixture
+def ocr_checkpoint_path(tmp_path: Path) -> Path:
+    """Return path to a deterministic synthetic LPRNet checkpoint."""
+    return make_ocr_checkpoint(tmp_path / "lprnet_ocr.pt")
+
+
+@pytest.fixture
+def detector_raw_state_dict_and_config(tmp_path: Path) -> tuple[Path, Path]:
+    """Return (weights_path, config_path) for a raw detector state_dict + sidecar JSON."""
+    torch.manual_seed(42)
+    model = YoloxTiny(num_classes=1, act="relu")
+    model.eval()
+    weights_path = tmp_path / "detector_raw.pt"
+    torch.save(model.state_dict(), weights_path)
+
+    config_path = tmp_path / "detector_config.json"
+    meta = detector_metadata_dict(input_hw=(128, 128), num_classes=1, act="relu")
+    meta.pop("format_version", None)
+    config_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return weights_path, config_path
+
+
+@pytest.fixture
+def ocr_raw_state_dict_and_config(tmp_path: Path) -> tuple[Path, Path]:
+    """Return (weights_path, config_path) for a raw OCR state_dict + sidecar JSON."""
+    torch.manual_seed(42)
+    model = LprNet(num_classes=len(DEFAULT_OCR_CHARSET), dropout_rate=0.0)
+    model.eval()
+    weights_path = tmp_path / "ocr_raw.pt"
+    torch.save(model.state_dict(), weights_path)
+
+    config_path = tmp_path / "ocr_config.json"
+    meta = ocr_metadata_dict(charset=DEFAULT_OCR_CHARSET, blank_token_index=0)
+    meta.pop("format_version", None)
+    config_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return weights_path, config_path
