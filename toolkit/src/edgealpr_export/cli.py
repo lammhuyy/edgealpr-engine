@@ -8,14 +8,22 @@ import shutil
 import tempfile
 from enum import Enum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 
 from edgealpr_export.errors import ExportError, InputValidationError
 from edgealpr_export.export.checkpoints import load_checkpoint
 from edgealpr_export.export.exporter import export_fp32_onnx
-from edgealpr_export.types import ExportRequest, ModelRole
+from edgealpr_export.manifest_fragment.builder import (
+    build_draft_manifest_fragment,
+    write_charset_file,
+    write_fragment_file,
+)
+from edgealpr_export.manifest_fragment.provenance import collect_provenance
+from edgealpr_export.manifest_fragment.validator import validate_draft_manifest_fragment
+from edgealpr_export.parity.verifier import verify_parity
+from edgealpr_export.types import ExportRequest, ModelRole, OcrPostprocessSpec
 
 app = typer.Typer(
     name="edgealpr-export",
@@ -109,6 +117,8 @@ def _commit_staged_file(staged_path: Path, final_path: Path) -> None:
     try:
         shutil.copy2(staged_path, tmp_dest)
         os.replace(tmp_dest, final_path)
+    except OSError as exc:
+        raise InputValidationError(f"Failed to write export output to {final_path}: {exc}") from exc
     finally:
         if tmp_dest.exists():
             tmp_dest.unlink(missing_ok=True)
@@ -126,13 +136,57 @@ def _run_export(request: ExportRequest) -> None:
     with tempfile.TemporaryDirectory(prefix="edgealpr-export-") as tmp_dir_str:
         staging_dir = Path(tmp_dir_str)
         staged_onnx = staging_dir / onnx_filename
-        export_fp32_onnx(loaded, staged_onnx)
+        artifact = export_fp32_onnx(loaded, staged_onnx)
 
-        request.out_dir.mkdir(parents=True, exist_ok=True)
-        final_onnx = request.out_dir / onnx_filename
-        _commit_staged_file(staged_onnx, final_onnx)
+        parity_report = verify_parity(
+            loaded,
+            artifact,
+            samples_dir=request.samples_dir,
+            atol=request.atol,
+            rtol=request.rtol,
+        )
+        provenance = collect_provenance(request.weights_path)
 
-    typer.echo(f"Exported {request.role} FP32 ONNX model to {final_onnx}")
+        staged_files: list[tuple[Path, str]] = [(staged_onnx, onnx_filename)]
+        if (
+            loaded.role == "ocr"
+            and isinstance(loaded.postprocess_spec, OcrPostprocessSpec)
+            and loaded.charset is not None
+        ):
+            charset_rel = loaded.postprocess_spec.charset_file
+            staged_charset = staging_dir / charset_rel
+            write_charset_file(loaded.charset, staged_charset)
+            staged_files.append((staged_charset, charset_rel))
+
+        fragment = build_draft_manifest_fragment(
+            loaded=loaded,
+            artifact=artifact,
+            provenance=provenance,
+            parity=parity_report,
+        )
+        staged_fragment = staging_dir / "manifest.fragment.json"
+        write_fragment_file(fragment, staged_fragment)
+        staged_files.append((staged_fragment, "manifest.fragment.json"))
+
+        validate_draft_manifest_fragment(fragment.to_dict(), staging_dir)
+
+        try:
+            request.out_dir.mkdir(parents=True, exist_ok=True)
+            for staged_path, rel_name in staged_files:
+                dest_path = request.out_dir / rel_name
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                _commit_staged_file(staged_path, dest_path)
+        except OSError as exc:
+            raise InputValidationError(
+                f"Unable to create or write output directory {request.out_dir}: {exc}"
+            ) from exc
+
+    typer.echo(
+        f"Exported {request.role} FP32 ONNX model to {request.out_dir / onnx_filename} "
+        f"(sha256={fragment.model.sha256[:12]}..., "
+        f"parity=PASS max_abs_diff={parity_report.max_abs_diff:.2e}, "
+        f"max_rel_diff={parity_report.max_rel_diff:.2e})"
+    )
 
 
 @app.callback()
@@ -173,6 +227,19 @@ def export_command(
 ) -> None:
     """Export a detector or OCR model checkpoint to a parity-verified FP32 ONNX model."""
     try:
+        missing: list[str] = []
+        if cast(RoleChoice | None, role) is None:
+            missing.append("--role")
+        if cast(Path | None, weights) is None:
+            missing.append("--weights")
+        if cast(Path | None, out) is None:
+            missing.append("--out")
+        if missing:
+            raise InputValidationError(
+                f"Missing required option(s): {', '.join(missing)}. "
+                "Run 'edgealpr-export export --help' for usage."
+            )
+
         role_literal: ModelRole = "detector" if role is RoleChoice.DETECTOR else "ocr"
         request = build_export_request(
             role=role_literal,

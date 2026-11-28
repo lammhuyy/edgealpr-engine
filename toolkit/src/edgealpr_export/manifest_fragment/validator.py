@@ -1,0 +1,119 @@
+"""Draft 2020-12 schema and semantic validation for manifest.fragment.json."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from importlib import resources
+from pathlib import Path
+from typing import Any, cast
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+from edgealpr_export.errors import ManifestValidationError
+from edgealpr_export.manifest_fragment.provenance import compute_sha256
+
+_SCHEMAS_PACKAGE = "edgealpr_export.manifest_fragment.schemas"
+
+
+def _load_bundled_schema(filename: str) -> dict[str, Any]:
+    resource = resources.files(_SCHEMAS_PACKAGE).joinpath(filename)
+    raw = resource.read_text(encoding="utf-8")
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ManifestValidationError(f"Bundled schema {filename} must be a JSON object.")
+    return cast(dict[str, Any], parsed)
+
+
+def validate_draft_manifest_fragment(
+    fragment_data: Mapping[str, Any],
+    staging_dir: Path,
+) -> None:
+    """Validate fragment against bundled schemas, Contract A 0.1.0 modelEntry, and staging files."""
+    fragment_schema = _load_bundled_schema("draft-manifest-fragment.schema.json")
+    contract_schema = _load_bundled_schema("manifest.schema.json")
+
+    Draft202012Validator.check_schema(fragment_schema)
+    Draft202012Validator.check_schema(contract_schema)
+
+    errors: list[str] = []
+
+    frag_validator = Draft202012Validator(fragment_schema, format_checker=FormatChecker())
+    for err in sorted(
+        frag_validator.iter_errors(fragment_data), key=lambda e: list(e.absolute_path)
+    ):
+        path = ".".join(str(p) for p in err.absolute_path) or "<root>"
+        errors.append(f"fragment schema [{path}]: {err.message}")
+
+    model_entry_schema: dict[str, Any] = {
+        "$schema": contract_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+        "$defs": contract_schema["$defs"],
+        "$ref": "#/$defs/modelEntry",
+    }
+    model_validator = Draft202012Validator(model_entry_schema, format_checker=FormatChecker())
+    model_obj = fragment_data.get("model")
+    for err in sorted(model_validator.iter_errors(model_obj), key=lambda e: list(e.absolute_path)):
+        path = ".".join(str(p) for p in err.absolute_path) or "<model>"
+        errors.append(f"contract 0.1.0 modelEntry [{path}]: {err.message}")
+
+    if isinstance(model_obj, Mapping):
+        input_obj = model_obj.get("input")
+        if isinstance(input_obj, Mapping):
+            norm = input_obj.get("normalization")
+            if (
+                isinstance(norm, Mapping)
+                and "mean" in norm
+                and "std" in norm
+                and isinstance(norm["mean"], list)
+                and isinstance(norm["std"], list)
+                and len(norm["mean"]) != len(norm["std"])
+            ):
+                errors.append("model.input.normalization: mean and std lengths must match")
+
+        staging_resolved = staging_dir.resolve()
+        model_file = model_obj.get("file")
+        if isinstance(model_file, str):
+            model_path = (staging_dir / model_file).resolve()
+            if not model_path.is_relative_to(staging_resolved):
+                errors.append(f"model.file escapes output directory: {model_file}")
+            elif not model_path.is_file():
+                errors.append(f"model.file not found: {model_path}")
+            else:
+                actual_hash = compute_sha256(model_path)
+                expected_hash = model_obj.get("sha256")
+                if actual_hash != expected_hash:
+                    errors.append(
+                        f"model.sha256 mismatch for {model_file}: "
+                        f"expected {expected_hash}, got {actual_hash}"
+                    )
+
+        if model_obj.get("role") == "ocr":
+            postprocess = model_obj.get("postprocess")
+            if isinstance(postprocess, Mapping):
+                charset_rel = postprocess.get("charset_file")
+                blank_idx = postprocess.get("blank_token_index")
+                if isinstance(charset_rel, str):
+                    charset_path = (staging_dir / charset_rel).resolve()
+                    if not charset_path.is_relative_to(staging_resolved):
+                        errors.append("model.postprocess.charset_file escapes output directory")
+                    elif not charset_path.is_file():
+                        errors.append(f"model.postprocess.charset_file not found: {charset_path}")
+                    else:
+                        lines = charset_path.read_text(encoding="utf-8").splitlines()
+                        if not lines:
+                            errors.append("model.postprocess.charset_file must not be empty")
+                        elif isinstance(blank_idx, int) and not (0 <= blank_idx < len(lines)):
+                            errors.append(
+                                f"model.postprocess.blank_token_index ({blank_idx}) "
+                                f"out of range [0, {len(lines) - 1}]"
+                            )
+
+    for forbidden_ext in ("*.engine", "*.plan"):
+        for forbidden_file in staging_dir.rglob(forbidden_ext):
+            errors.append(
+                f"Forbidden serialized engine artifact in output directory: "
+                f"{forbidden_file.relative_to(staging_dir)}"
+            )
+
+    if errors:
+        raise ManifestValidationError("; ".join(errors))

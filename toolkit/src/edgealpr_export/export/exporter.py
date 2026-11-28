@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import onnx
 import torch
 
+from edgealpr_export import __version__ as _PACKAGE_VERSION
 from edgealpr_export.errors import OnnxExportError
 from edgealpr_export.export.checkpoints import LoadedCheckpoint
 from edgealpr_export.types import OutputTensorDescriptor, TensorDim, TensorDType
@@ -53,8 +56,26 @@ def _extract_tensor_dtype(value_info: object) -> TensorDType:
     return dtype
 
 
+def _enforce_determinism() -> None:
+    """Fix RNG seeds, enable deterministic ops, and force single-threaded CPU execution."""
+    random.seed(0)
+    np.random.seed(0)
+    torch.manual_seed(0)
+    torch.use_deterministic_algorithms(True)
+    torch.set_num_threads(1)
+
+
+def _canonicalize_onnx_proto(model_proto: onnx.ModelProto) -> None:
+    """Normalize producer and metadata fields for byte-identical ONNX serialization."""
+    model_proto.producer_name = "edgealpr-export"
+    model_proto.producer_version = _PACKAGE_VERSION
+    model_proto.doc_string = ""
+    del model_proto.metadata_props[:]
+
+
 def export_fp32_onnx(loaded: LoadedCheckpoint, output_onnx_path: Path) -> ExportedOnnxArtifact:
-    """Export loaded PyTorch model to a checked FP32 ONNX file."""
+    """Export loaded PyTorch model to a deterministic, checked FP32 ONNX file."""
+    _enforce_determinism()
     output_onnx_path.parent.mkdir(parents=True, exist_ok=True)
     concrete_shape = tuple(dim if dim is not None else 1 for dim in loaded.input_spec.shape)
     dummy_input = torch.zeros(concrete_shape, dtype=torch.float32)
@@ -90,7 +111,9 @@ def export_fp32_onnx(loaded: LoadedCheckpoint, output_onnx_path: Path) -> Export
 
     try:
         model_proto = onnx.load(str(output_onnx_path))
+        _canonicalize_onnx_proto(model_proto)
         onnx.checker.check_model(model_proto, full_check=True)
+        onnx.save_model(model_proto, str(output_onnx_path))
     except Exception as exc:
         raise OnnxExportError(f"ONNX model validation failed: {exc}") from exc
 
