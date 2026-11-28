@@ -11,20 +11,54 @@ from pathlib import Path
 from typing import Annotated, cast
 
 import typer
+from PIL import Image
 
-from edgealpr_export.errors import ExportError, InputValidationError, QuantizationError
+from edgealpr_export.errors import (
+    AccuracyGateError,
+    ExportError,
+    InputValidationError,
+    ManifestValidationError,
+)
+from edgealpr_export.evaluate.benchmark import benchmark_fp32_vs_int8
+from edgealpr_export.evaluate.runner import evaluate_model
 from edgealpr_export.export.checkpoints import load_checkpoint
 from edgealpr_export.export.exporter import export_fp32_onnx
 from edgealpr_export.manifest_fragment.builder import (
     build_draft_manifest_fragment,
+    build_int8_manifest_fragment,
     load_fp32_fragment,
     write_charset_file,
     write_fragment_file,
+    write_int8_fragment_file,
 )
-from edgealpr_export.manifest_fragment.provenance import collect_provenance
-from edgealpr_export.manifest_fragment.validator import validate_draft_manifest_fragment
+from edgealpr_export.manifest_fragment.provenance import (
+    collect_provenance,
+    collect_quantize_provenance,
+)
+from edgealpr_export.manifest_fragment.validator import (
+    validate_draft_manifest_fragment,
+    validate_int8_manifest_fragment,
+)
+from edgealpr_export.parity.preprocess import preprocess_image
 from edgealpr_export.parity.verifier import verify_parity
-from edgealpr_export.types import ExportRequest, ModelRole, OcrPostprocessSpec, QuantizeRequest
+from edgealpr_export.quantize.datasets import load_and_validate_datasets
+from edgealpr_export.quantize.quantizer import quantize_fp32_to_int8
+from edgealpr_export.report.gate import evaluate_accuracy_gate
+from edgealpr_export.report.generator import (
+    build_accuracy_report,
+    compute_model_size_comparison,
+    format_report_summary,
+    write_accuracy_report,
+)
+from edgealpr_export.types import (
+    DetectorOutputSpec,
+    ExportRequest,
+    ModelEntry,
+    ModelRole,
+    OcrOutputSpec,
+    OcrPostprocessSpec,
+    QuantizeRequest,
+)
 
 app = typer.Typer(
     name="edgealpr-export",
@@ -329,12 +363,175 @@ def build_quantize_request(
     )
 
 
+def _commit_files_to_out(staged_files: list[tuple[Path, str]], out_dir: Path) -> None:
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for staged_path, rel_name in staged_files:
+            dest_path = out_dir / rel_name
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            _commit_staged_file(staged_path, dest_path)
+    except OSError as exc:
+        raise InputValidationError(
+            f"Unable to create or write output directory {out_dir}: {exc}"
+        ) from exc
+
+
 def _run_quantize(request: QuantizeRequest) -> None:
-    """Execute INT8 quantization, held-out evaluation, and accuracy gating."""
-    _ = load_fp32_fragment(request.model_path, request.fragment_path)
-    raise QuantizationError(
-        "INT8 quantization pipeline is not yet implemented (pending tasks T009-T024)."
+    """Execute staged INT8 quantization, held-out evaluation, and accuracy gating."""
+    fp32_frag = load_fp32_fragment(request.model_path, request.fragment_path)
+    role = fp32_frag.model.role
+    blank_idx = (
+        fp32_frag.model.postprocess.blank_token_index
+        if isinstance(fp32_frag.model.postprocess, OcrPostprocessSpec)
+        else None
     )
+    datasets = load_and_validate_datasets(
+        request.calib_dir,
+        request.eval_dir,
+        role=role,
+        charset=fp32_frag.charset,
+        blank_token_index=blank_idx,
+    )
+
+    int8_filename = "detector.int8.onnx" if role == "detector" else "ocr.int8.onnx"
+    with tempfile.TemporaryDirectory(prefix="edgealpr-quantize-") as tmp_dir_str:
+        staging_dir = Path(tmp_dir_str)
+        staged_onnx = staging_dir / int8_filename
+        int8_artifact, q_config = quantize_fp32_to_int8(
+            fp32_model_path=request.model_path,
+            input_spec=fp32_frag.model.input,
+            calib_images=datasets.provenance.calib_images,
+            output_onnx_path=staged_onnx,
+        )
+
+        fp32_metrics = evaluate_model(
+            onnx_path=request.model_path,
+            model_entry=fp32_frag.model,
+            datasets=datasets,
+            charset=fp32_frag.charset,
+        )
+
+        int8_eval_output: DetectorOutputSpec | OcrOutputSpec
+        if role == "detector":
+            if not isinstance(fp32_frag.model.output, DetectorOutputSpec):
+                raise ManifestValidationError("Detector fragment requires DetectorOutputSpec.")
+            int8_eval_output = DetectorOutputSpec(
+                tensors=int8_artifact.output_tensors,
+                semantics=fp32_frag.model.output.semantics,
+            )
+        else:
+            if not isinstance(fp32_frag.model.output, OcrOutputSpec):
+                raise ManifestValidationError("OCR fragment requires OcrOutputSpec.")
+            int8_eval_output = OcrOutputSpec(
+                tensors=int8_artifact.output_tensors,
+                semantics=fp32_frag.model.output.semantics,
+            )
+
+        int8_eval_entry = ModelEntry(
+            role=role,
+            file=int8_filename,
+            sha256=int8_artifact.sha256,
+            precision="int8",
+            calibration_dataset_hash=datasets.provenance.calibration_dataset_hash,
+            input=fp32_frag.model.input,
+            output=int8_eval_output,
+            postprocess=fp32_frag.model.postprocess,
+        )
+        int8_metrics = evaluate_model(
+            onnx_path=staged_onnx,
+            model_entry=int8_eval_entry,
+            datasets=datasets,
+            charset=fp32_frag.charset,
+        )
+
+        first_eval_path = (
+            datasets.detector_samples[0].image.abs_path
+            if role == "detector"
+            else datasets.ocr_samples[0].image.abs_path
+        )
+        with Image.open(first_eval_path) as sample_img:
+            sample_img.load()
+            sample_tensor = preprocess_image(sample_img, fp32_frag.model.input)
+
+        latency = benchmark_fp32_vs_int8(
+            fp32_onnx_path=request.model_path,
+            int8_onnx_path=staged_onnx,
+            input_name=fp32_frag.model.input.tensor_name,
+            sample_tensor=sample_tensor,
+            warmup_runs=request.latency_warmup,
+            timed_runs=request.latency_runs,
+        )
+        model_size = compute_model_size_comparison(request.model_path, staged_onnx)
+        gate = evaluate_accuracy_gate(
+            role=role,
+            fp32_metrics=fp32_metrics,
+            int8_metrics=int8_metrics,
+            max_map_drop=request.max_map_drop,
+            max_exact_match_drop=request.max_exact_match_drop,
+        )
+        report = build_accuracy_report(
+            role=role,
+            fp32_model_sha256=fp32_frag.model.sha256,
+            int8_model_sha256=int8_artifact.sha256,
+            calibration_dataset_hash=datasets.provenance.calibration_dataset_hash,
+            eval_dataset_hash=datasets.provenance.eval_dataset_hash,
+            quantization_config=q_config,
+            fp32_metrics=fp32_metrics,
+            int8_metrics=int8_metrics,
+            gate=gate,
+            model_size=model_size,
+            host_cpu_latency=latency,
+        )
+        staged_report = staging_dir / "accuracy-report.json"
+        write_accuracy_report(report, staged_report)
+
+        if not gate.passed:
+            if request.out_dir.exists() and request.out_dir.is_dir():
+                for stale_name in (int8_filename, "manifest.int8.fragment.json"):
+                    (request.out_dir / stale_name).unlink(missing_ok=True)
+            _commit_files_to_out([(staged_report, "accuracy-report.json")], request.out_dir)
+            report_path = request.out_dir / "accuracy-report.json"
+            raise AccuracyGateError(
+                f"Accuracy gate FAILED for {role}: {gate.metric_name} dropped by "
+                f"{gate.observed_drop:.4f} (fp32={gate.fp32_value:.4f}, "
+                f"int8={gate.int8_value:.4f}, max_allowed_drop={gate.max_allowed_drop:.4f}); "
+                f"report written to {report_path}; INT8 model NOT marked releasable."
+            )
+
+        provenance = collect_quantize_provenance(request.model_path)
+        staged_files: list[tuple[Path, str]] = [
+            (staged_onnx, int8_filename),
+            (staged_report, "accuracy-report.json"),
+        ]
+        if (
+            role == "ocr"
+            and isinstance(fp32_frag.model.postprocess, OcrPostprocessSpec)
+            and fp32_frag.charset_path is not None
+        ):
+            charset_rel = fp32_frag.model.postprocess.charset_file
+            staged_charset = staging_dir / charset_rel
+            staged_charset.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp32_frag.charset_path, staged_charset)
+            staged_files.append((staged_charset, charset_rel))
+
+        int8_fragment = build_int8_manifest_fragment(
+            fp32_fragment=fp32_frag,
+            int8_artifact=int8_artifact,
+            calibration_dataset_hash=datasets.provenance.calibration_dataset_hash,
+            eval_dataset_hash=datasets.provenance.eval_dataset_hash,
+            fp32_metrics=fp32_metrics,
+            int8_metrics=int8_metrics,
+            gate=gate,
+            provenance=provenance,
+        )
+        staged_fragment = staging_dir / "manifest.int8.fragment.json"
+        write_int8_fragment_file(int8_fragment, staged_fragment)
+        staged_files.append((staged_fragment, "manifest.int8.fragment.json"))
+
+        validate_int8_manifest_fragment(int8_fragment.to_dict(), staging_dir)
+        _commit_files_to_out(staged_files, request.out_dir)
+
+    typer.echo(format_report_summary(report))
 
 
 @app.command("quantize")

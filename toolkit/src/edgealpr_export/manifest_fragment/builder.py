@@ -104,6 +104,10 @@ def _parse_output_tensors(raw_list: list[Mapping[str, Any]]) -> tuple[OutputTens
     )
 
 
+def _reject_json_constant(constant: str) -> object:
+    raise ValueError(f"Non-finite JSON constant {constant!r} is not allowed")
+
+
 def load_fp32_fragment(model_path: Path, fragment_path: Path) -> LoadedFp32Fragment:
     """Load and validate Feature 001 manifest.fragment.json alongside an FP32 ONNX model."""
     try:
@@ -112,8 +116,8 @@ def load_fp32_fragment(model_path: Path, fragment_path: Path) -> LoadedFp32Fragm
         raise MetadataError(f"Unable to read manifest fragment {fragment_path}: {exc}") from exc
 
     try:
-        parsed_raw = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
+        parsed_raw = json.loads(raw_text, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ManifestValidationError(
             f"Invalid JSON in manifest fragment {fragment_path}: {exc}"
         ) from exc

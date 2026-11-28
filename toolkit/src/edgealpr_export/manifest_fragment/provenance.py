@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 from edgealpr_export import __version__ as _PACKAGE_VERSION
-from edgealpr_export.types import ProvenanceRecord
+from edgealpr_export.types import ProvenanceRecord, QuantizeProvenanceRecord
 
 _GIT_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _TRACKED_DISTRIBUTIONS: tuple[str, ...] = (
@@ -94,6 +94,23 @@ def collect_provenance(
     library_versions = collect_library_versions()
     return ProvenanceRecord(
         weights_sha256=weights_sha256,
+        source_git_hash=source_git_hash,
+        git_dirty=git_dirty,
+        library_versions=library_versions,
+    )
+
+
+def collect_quantize_provenance(
+    fp32_model_path: Path,
+    *,
+    repo_dir: Path | None = None,
+) -> QuantizeProvenanceRecord:
+    """Build an immutable QuantizeProvenanceRecord for a quantization invocation."""
+    fp32_sha256 = compute_sha256(fp32_model_path)
+    source_git_hash, git_dirty = detect_git_state(repo_dir)
+    library_versions = collect_library_versions()
+    return QuantizeProvenanceRecord(
+        fp32_model_sha256=fp32_sha256,
         source_git_hash=source_git_hash,
         git_dirty=git_dirty,
         library_versions=library_versions,
