@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/contracts/external-outputs/0.1.0/log_record.schema.json",
+  "title": "EdgeALPR JSONL Plate Log Record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "wall_ts_utc",
+    "track_id",
+    "plate_text",
+    "confidence",
+    "bbox",
+    "model_package_version",
+    "backend_name"
+  ],
+  "properties": {
+    "wall_ts_utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "track_id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "plate_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "bbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x1", "y1", "x2", "y2"],
+      "properties": {
+        "x1": { "type": "number" },
+        "y1": { "type": "number" },
+        "x2": { "type": "number" },
+        "y2": { "type": "number" }
+      }
+    },
+    "model_package_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "backend_name": {
+      "type": "string",
+      "enum": ["onnxruntime", "tensorrt", "fake"]
+    }
+  }
+}

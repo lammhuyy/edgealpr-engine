@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/contracts/external-outputs/0.1.0/runtime_config.schema.json",
+  "title": "EdgeALPR Engine Runtime Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "camera",
+    "backend",
+    "thread_cpu_pinning",
+    "thresholds",
+    "model_package_path",
+    "logging",
+    "rtsp"
+  ],
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "width", "height", "fps", "pixel_format", "buffer_pool_size"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Device path (e.g., /dev/video0), RTSP/file URI, or 'synthetic'."
+        },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "pixel_format": {
+          "type": "string",
+          "enum": ["RGB8", "BGR8", "NV12", "YUV420", "Gray8"]
+        },
+        "buffer_pool_size": { "type": "integer", "minimum": 2, "maximum": 256 }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "precision"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["onnxruntime", "tensorrt", "fake"]
+        },
+        "precision": {
+          "type": "string",
+          "enum": ["fp32", "int8"]
+        },
+        "device_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tensorrt_cache_dir": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "thread_cpu_pinning": {
+      "type": "object",
+      "description": "Map of pipeline thread role name to Linux CPU core ID.",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "properties": {
+        "capture": { "type": "integer", "minimum": 0 },
+        "detector": { "type": "integer", "minimum": 0 },
+        "ocr": { "type": "integer", "minimum": 0 },
+        "tracker": { "type": "integer", "minimum": 0 },
+        "logger": { "type": "integer", "minimum": 0 },
+        "rtsp": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["detector_conf", "detector_nms_iou", "ocr_conf"],
+      "properties": {
+        "detector_conf": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "detector_nms_iou": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "ocr_conf": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "min_confirm_frames": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "model_package_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "max_file_size_mb", "max_rotated_files", "queue_capacity"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "max_file_size_mb": { "type": "integer", "minimum": 1 },
+        "max_rotated_files": { "type": "integer", "minimum": 1 },
+        "queue_capacity": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "rtsp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "host": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/.*" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "minimum": 15 },
+        "bitrate_kbps": { "type": "integer", "minimum": 100 }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": {
+        "required": ["enabled", "host", "port", "path", "width", "height", "fps", "bitrate_kbps"]
+      }
+    }
+  }
+}

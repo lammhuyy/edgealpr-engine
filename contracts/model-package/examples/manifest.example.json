@@ -1,0 +1,174 @@
+{
+  "contract_version": "0.1.0",
+  "package_name": "edgealpr-eu-plates",
+  "package_version": "1.0.0",
+  "created_utc": "2026-11-28T12:00:00Z",
+  "source_git_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "models": [
+    {
+      "role": "detector",
+      "file": "detector.onnx",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "precision": "fp32",
+      "input": {
+        "tensor_name": "images",
+        "shape": [1, 3, 640, 640],
+        "dtype": "float32",
+        "layout": "NCHW",
+        "color_order": "RGB",
+        "normalization": {
+          "scale": 0.00392156862745098
+        },
+        "resize_policy": {
+          "mode": "letterbox",
+          "pad_value": 114
+        }
+      },
+      "output": {
+        "tensors": [
+          {
+            "tensor_name": "output0",
+            "shape": [1, 5, 8400],
+            "dtype": "float32"
+          }
+        ],
+        "semantics": {
+          "box_format": "xywh",
+          "coords_normalized": false,
+          "nms_applied": false,
+          "score_semantics": "class_prob"
+        }
+      },
+      "postprocess": {
+        "conf_threshold": 0.35,
+        "nms_iou_threshold": 0.45
+      }
+    },
+    {
+      "role": "detector",
+      "file": "detector.int8.onnx",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "precision": "int8",
+      "calibration_dataset_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "input": {
+        "tensor_name": "images",
+        "shape": [1, 3, 640, 640],
+        "dtype": "float32",
+        "layout": "NCHW",
+        "color_order": "RGB",
+        "normalization": {
+          "scale": 0.00392156862745098
+        },
+        "resize_policy": {
+          "mode": "letterbox",
+          "pad_value": 114
+        }
+      },
+      "output": {
+        "tensors": [
+          {
+            "tensor_name": "output0",
+            "shape": [1, 5, 8400],
+            "dtype": "float32"
+          }
+        ],
+        "semantics": {
+          "box_format": "xywh",
+          "coords_normalized": false,
+          "nms_applied": false,
+          "score_semantics": "class_prob"
+        }
+      },
+      "postprocess": {
+        "conf_threshold": 0.35,
+        "nms_iou_threshold": 0.45
+      }
+    },
+    {
+      "role": "ocr",
+      "file": "ocr.onnx",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "precision": "fp32",
+      "input": {
+        "tensor_name": "plate_crop",
+        "shape": [null, 3, 48, 160],
+        "dtype": "float32",
+        "layout": "NCHW",
+        "color_order": "RGB",
+        "normalization": {
+          "mean": [0.5, 0.5, 0.5],
+          "std": [0.5, 0.5, 0.5]
+        },
+        "resize_policy": {
+          "mode": "stretch"
+        }
+      },
+      "output": {
+        "tensors": [
+          {
+            "tensor_name": "logits",
+            "shape": [null, 20, 37],
+            "dtype": "float32"
+          }
+        ],
+        "semantics": {
+          "score_semantics": "logit"
+        }
+      },
+      "postprocess": {
+        "charset_file": "charset.txt",
+        "blank_token_index": 0,
+        "decoding": "ctc_greedy"
+      }
+    },
+    {
+      "role": "ocr",
+      "file": "ocr.int8.onnx",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "precision": "int8",
+      "calibration_dataset_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "input": {
+        "tensor_name": "plate_crop",
+        "shape": [null, 3, 48, 160],
+        "dtype": "float32",
+        "layout": "NCHW",
+        "color_order": "RGB",
+        "normalization": {
+          "mean": [0.5, 0.5, 0.5],
+          "std": [0.5, 0.5, 0.5]
+        },
+        "resize_policy": {
+          "mode": "stretch"
+        }
+      },
+      "output": {
+        "tensors": [
+          {
+            "tensor_name": "logits",
+            "shape": [null, 20, 37],
+            "dtype": "float32"
+          }
+        ],
+        "semantics": {
+          "score_semantics": "logit"
+        }
+      },
+      "postprocess": {
+        "charset_file": "charset.txt",
+        "blank_token_index": 0,
+        "decoding": "ctc_greedy"
+      }
+    }
+  ],
+  "metrics": {
+    "eval_dataset_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "detector": {
+      "fp32": { "map_50": 0.962 },
+      "int8": { "map_50": 0.955 }
+    },
+    "ocr": {
+      "fp32": { "plate_exact_match": 0.941, "char_accuracy": 0.986 },
+      "int8": { "plate_exact_match": 0.933, "char_accuracy": 0.982 }
+    }
+  }
+}
