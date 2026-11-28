@@ -1,0 +1,397 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/toolkit/002-int8-quantization/int8-manifest-fragment.schema.json",
+  "title": "EdgeALPR INT8 Draft Manifest Fragment (Contract 0.1.0 Aligned)",
+  "description": "Deterministic releasable manifest metadata emitted by `edgealpr-export quantize` ONLY when the accuracy gate passes. Excludes wall-clock timestamps and host latency measurements for byte-identical reproducibility.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "source_git_hash",
+    "model",
+    "eval_dataset_hash",
+    "metrics",
+    "gate",
+    "releasable",
+    "provenance"
+  ],
+  "properties": {
+    "contract_version": {
+      "$ref": "#/$defs/semver",
+      "const": "0.1.0"
+    },
+    "source_git_hash": {
+      "oneOf": [
+        { "$ref": "#/$defs/gitHash" },
+        { "type": "null" }
+      ]
+    },
+    "model": {
+      "$ref": "#/$defs/int8ModelEntry"
+    },
+    "eval_dataset_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "metrics": {
+      "type": "object"
+    },
+    "gate": {
+      "$ref": "#/$defs/passingGateSummary"
+    },
+    "releasable": {
+      "type": "boolean",
+      "const": true
+    },
+    "provenance": {
+      "$ref": "#/$defs/quantizeProvenance"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "properties": { "role": { "const": "detector" } },
+            "required": ["role"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metrics": { "$ref": "#/$defs/detectorMetricsComparison" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "properties": { "role": { "const": "ocr" } },
+            "required": ["role"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metrics": { "$ref": "#/$defs/ocrMetricsComparison" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "gitHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "relativeOnnxFile": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.onnx$"
+    },
+    "relativeFile": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+    },
+    "tensorShape": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": ["integer", "null"],
+        "minimum": 1
+      }
+    },
+    "dtype": {
+      "type": "string",
+      "enum": ["float32", "float16", "uint8", "int8", "int32", "int64"]
+    },
+    "normalization": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mean", "std"],
+          "properties": {
+            "mean": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": { "type": "number" }
+            },
+            "std": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scale"],
+          "properties": {
+            "scale": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "resizePolicy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "pad_value"],
+          "properties": {
+            "mode": { "const": "letterbox" },
+            "pad_value": { "type": "integer", "minimum": 0, "maximum": 255 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "const": "stretch" }
+          }
+        }
+      ]
+    },
+    "inputSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tensor_name",
+        "shape",
+        "dtype",
+        "layout",
+        "color_order",
+        "normalization",
+        "resize_policy"
+      ],
+      "properties": {
+        "tensor_name": { "type": "string", "minLength": 1 },
+        "shape": { "$ref": "#/$defs/tensorShape" },
+        "dtype": { "$ref": "#/$defs/dtype" },
+        "layout": { "type": "string", "enum": ["NCHW", "NHWC"] },
+        "color_order": { "type": "string", "enum": ["RGB", "BGR"] },
+        "normalization": { "$ref": "#/$defs/normalization" },
+        "resize_policy": { "$ref": "#/$defs/resizePolicy" }
+      }
+    },
+    "outputTensor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tensor_name", "shape", "dtype"],
+      "properties": {
+        "tensor_name": { "type": "string", "minLength": 1 },
+        "shape": { "$ref": "#/$defs/tensorShape" },
+        "dtype": { "$ref": "#/$defs/dtype" }
+      }
+    },
+    "detectorOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tensors", "semantics"],
+      "properties": {
+        "tensors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/outputTensor" }
+        },
+        "semantics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["box_format", "coords_normalized", "nms_applied", "score_semantics"],
+          "properties": {
+            "box_format": { "type": "string", "enum": ["xyxy", "xywh"] },
+            "coords_normalized": { "type": "boolean" },
+            "nms_applied": { "type": "boolean" },
+            "score_semantics": {
+              "type": "string",
+              "enum": ["class_prob", "objectness_times_class", "logit"]
+            }
+          }
+        }
+      }
+    },
+    "ocrOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tensors", "semantics"],
+      "properties": {
+        "tensors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/outputTensor" }
+        },
+        "semantics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["score_semantics"],
+          "properties": {
+            "score_semantics": {
+              "type": "string",
+              "enum": ["softmax_prob", "log_softmax", "logit"]
+            }
+          }
+        }
+      }
+    },
+    "detectorPostprocess": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conf_threshold", "nms_iou_threshold"],
+      "properties": {
+        "conf_threshold": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "nms_iou_threshold": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "ocrPostprocess": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["charset_file", "blank_token_index", "decoding"],
+      "properties": {
+        "charset_file": { "$ref": "#/$defs/relativeFile" },
+        "blank_token_index": { "type": "integer", "minimum": 0 },
+        "decoding": { "type": "string", "enum": ["ctc_greedy"] }
+      }
+    },
+    "int8ModelEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "file",
+        "sha256",
+        "precision",
+        "calibration_dataset_hash",
+        "input",
+        "output",
+        "postprocess"
+      ],
+      "properties": {
+        "role": { "type": "string", "enum": ["detector", "ocr"] },
+        "file": { "$ref": "#/$defs/relativeOnnxFile" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "precision": { "type": "string", "const": "int8" },
+        "calibration_dataset_hash": { "$ref": "#/$defs/sha256" },
+        "input": { "$ref": "#/$defs/inputSpec" },
+        "output": { "type": "object" },
+        "postprocess": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "role": { "const": "detector" } } },
+          "then": {
+            "properties": {
+              "output": { "$ref": "#/$defs/detectorOutput" },
+              "postprocess": { "$ref": "#/$defs/detectorPostprocess" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "role": { "const": "ocr" } } },
+          "then": {
+            "properties": {
+              "output": { "$ref": "#/$defs/ocrOutput" },
+              "postprocess": { "$ref": "#/$defs/ocrPostprocess" }
+            }
+          }
+        }
+      ]
+    },
+    "detectorMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["map_50"],
+      "properties": {
+        "map_50": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "ocrMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plate_exact_match", "char_accuracy"],
+      "properties": {
+        "plate_exact_match": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "char_accuracy": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "detectorMetricsComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32", "int8"],
+      "properties": {
+        "fp32": { "$ref": "#/$defs/detectorMetrics" },
+        "int8": { "$ref": "#/$defs/detectorMetrics" }
+      }
+    },
+    "ocrMetricsComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32", "int8"],
+      "properties": {
+        "fp32": { "$ref": "#/$defs/ocrMetrics" },
+        "int8": { "$ref": "#/$defs/ocrMetrics" }
+      }
+    },
+    "passingGateSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "metric_name",
+        "fp32_value",
+        "int8_value",
+        "observed_drop",
+        "max_allowed_drop",
+        "passed"
+      ],
+      "properties": {
+        "role": { "type": "string", "enum": ["detector", "ocr"] },
+        "metric_name": { "type": "string", "enum": ["map_50", "plate_exact_match"] },
+        "fp32_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "int8_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "observed_drop": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+        "max_allowed_drop": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "passed": { "type": "boolean", "const": true }
+      }
+    },
+    "quantizeProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32_model_sha256", "source_git_hash", "git_dirty", "library_versions"],
+      "properties": {
+        "fp32_model_sha256": { "$ref": "#/$defs/sha256" },
+        "source_git_hash": {
+          "oneOf": [
+            { "$ref": "#/$defs/gitHash" },
+            { "type": "null" }
+          ]
+        },
+        "git_dirty": {
+          "type": ["boolean", "null"]
+        },
+        "library_versions": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

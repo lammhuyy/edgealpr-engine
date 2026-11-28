@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/toolkit/002-int8-quantization/eval-labels.schema.json",
+  "title": "EdgeALPR Held-Out Evaluation Labels",
+  "description": "Schema for labels.json inside --eval-dir matching specs/002-int8-quantization/contracts/eval-dataset-contract.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "role", "samples"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["detector", "ocr"]
+    },
+    "samples": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "type": "object" }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "role": { "const": "detector" } } },
+      "then": {
+        "properties": {
+          "samples": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "$ref": "#/$defs/detectorSample" }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "role": { "const": "ocr" } } },
+      "then": {
+        "properties": {
+          "samples": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "$ref": "#/$defs/ocrSample" }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "detectorBox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x1", "y1", "x2", "y2"],
+      "properties": {
+        "x1": { "type": "number" },
+        "y1": { "type": "number" },
+        "x2": { "type": "number" },
+        "y2": { "type": "number" },
+        "class_id": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "detectorSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["boxes"],
+      "properties": {
+        "boxes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/detectorBox" }
+        }
+      }
+    },
+    "ocrSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" }
+      }
+    }
+  }
+}

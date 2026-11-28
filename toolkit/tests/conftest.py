@@ -242,3 +242,106 @@ def ocr_raw_state_dict_and_config(tmp_path: Path) -> tuple[Path, Path]:
     meta.pop("format_version", None)
     config_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return weights_path, config_path
+
+
+def _save_synthetic_rgb_png(path: Path, seed: int, hw: tuple[int, int]) -> None:
+    """Write a deterministic synthetic RGB PNG image without external assets."""
+    rng = np.random.default_rng(seed)
+    height, width = hw
+    arr = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(arr, mode="RGB").save(path)
+
+
+@pytest.fixture
+def exported_detector_dir(tmp_path: Path, detector_checkpoint_path: Path) -> Path:
+    """Export a deterministic FP32 detector ONNX model + manifest.fragment.json."""
+    from typer.testing import CliRunner
+
+    from edgealpr_export.cli import app
+
+    out_dir = tmp_path / "exported_detector"
+    res = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "--role",
+            "detector",
+            "--weights",
+            str(detector_checkpoint_path),
+            "--out",
+            str(out_dir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    return out_dir
+
+
+@pytest.fixture
+def exported_ocr_dir(tmp_path: Path, ocr_checkpoint_path: Path) -> Path:
+    """Export a deterministic FP32 OCR ONNX model + charset.txt + manifest.fragment.json."""
+    from typer.testing import CliRunner
+
+    from edgealpr_export.cli import app
+
+    out_dir = tmp_path / "exported_ocr"
+    res = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "--role",
+            "ocr",
+            "--weights",
+            str(ocr_checkpoint_path),
+            "--out",
+            str(out_dir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    return out_dir
+
+
+@pytest.fixture
+def detector_calib_and_eval_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    """Create disjoint calibration and labeled detector evaluation directories."""
+    calib_dir = tmp_path / "det_calib"
+    eval_dir = tmp_path / "det_eval"
+
+    for idx in range(4):
+        _save_synthetic_rgb_png(calib_dir / f"calib_{idx:02d}.png", seed=100 + idx, hw=(128, 128))
+
+    eval_samples: dict[str, object] = {}
+    for idx in range(3):
+        rel_name = f"eval_{idx:02d}.png"
+        _save_synthetic_rgb_png(eval_dir / rel_name, seed=200 + idx, hw=(128, 128))
+        boxes = [{"x1": 16.0, "y1": 24.0, "x2": 96.0, "y2": 64.0, "class_id": 0}] if idx < 2 else []
+        eval_samples[rel_name] = {"boxes": boxes}
+
+    (eval_dir / "labels.json").write_text(
+        json.dumps({"version": "1.0", "role": "detector", "samples": eval_samples}, indent=2),
+        encoding="utf-8",
+    )
+    return calib_dir, eval_dir
+
+
+@pytest.fixture
+def ocr_calib_and_eval_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    """Create disjoint calibration and labeled OCR evaluation directories."""
+    calib_dir = tmp_path / "ocr_calib"
+    eval_dir = tmp_path / "ocr_eval"
+
+    for idx in range(4):
+        _save_synthetic_rgb_png(calib_dir / f"calib_{idx:02d}.png", seed=300 + idx, hw=(24, 94))
+
+    plate_texts = ("29A12345", "30F99999", "51G00123")
+    eval_samples: dict[str, object] = {}
+    for idx, text in enumerate(plate_texts):
+        rel_name = f"eval_{idx:02d}.png"
+        _save_synthetic_rgb_png(eval_dir / rel_name, seed=400 + idx, hw=(24, 94))
+        eval_samples[rel_name] = {"text": text}
+
+    (eval_dir / "labels.json").write_text(
+        json.dumps({"version": "1.0", "role": "ocr", "samples": eval_samples}, indent=2),
+        encoding="utf-8",
+    )
+    return calib_dir, eval_dir

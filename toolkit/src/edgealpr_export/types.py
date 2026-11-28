@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, TypeGuard
 
 ModelRole = Literal["detector", "ocr"]
-Precision = Literal["fp32"]
+Precision = Literal["fp32", "int8"]
 TensorDType = Literal["float32", "float16", "uint8", "int8", "int32", "int64"]
 TensorLayout = Literal["NCHW", "NHWC"]
 ColorOrder = Literal["RGB", "BGR"]
@@ -18,6 +18,9 @@ DetectorScoreSemantics = Literal["class_prob", "objectness_times_class", "logit"
 OcrScoreSemantics = Literal["softmax_prob", "log_softmax", "logit"]
 OcrDecoding = Literal["ctc_greedy"]
 SampleSource = Literal["builtin", "user"]
+QuantizationDType = Literal["QInt8", "QUInt8"]
+CalibrateMethodName = Literal["MinMax", "Entropy", "Percentile"]
+GateMetricName = Literal["map_50", "plate_exact_match"]
 TensorDim = int | None
 
 _VALID_ROLES: frozenset[str] = frozenset({"detector", "ocr"})
@@ -393,7 +396,7 @@ class OcrPostprocessSpec:
 
 @dataclass(frozen=True, slots=True)
 class ModelEntry:
-    """Contract A 0.1.0 model entry for an exported FP32 ONNX artifact."""
+    """Contract A 0.1.0 model entry for an exported FP32 or INT8 ONNX artifact."""
 
     role: ModelRole
     file: str
@@ -402,6 +405,7 @@ class ModelEntry:
     input: InputTensorSpec
     output: DetectorOutputSpec | OcrOutputSpec
     postprocess: DetectorPostprocessSpec | OcrPostprocessSpec
+    calibration_dataset_hash: str | None = None
 
     def __post_init__(self) -> None:
         if self.role not in _VALID_ROLES:
@@ -411,8 +415,23 @@ class ModelEntry:
                 f"ModelEntry.file must be a safe relative .onnx path, got {self.file!r}"
             )
         _validate_sha256(self.sha256, "ModelEntry.sha256")
-        if self.precision != "fp32":
-            raise ValueError(f"ModelEntry.precision must be 'fp32', got {self.precision!r}")
+        if self.precision not in ("fp32", "int8"):
+            raise ValueError(
+                f"ModelEntry.precision must be 'fp32' or 'int8', got {self.precision!r}"
+            )
+        if self.precision == "int8":
+            if self.calibration_dataset_hash is None:
+                raise ValueError(
+                    "ModelEntry with precision='int8' requires calibration_dataset_hash"
+                )
+            _validate_sha256(
+                self.calibration_dataset_hash,
+                "ModelEntry.calibration_dataset_hash",
+            )
+        elif self.calibration_dataset_hash is not None:
+            raise ValueError(
+                "ModelEntry with precision='fp32' must not set calibration_dataset_hash"
+            )
         if self.role == "detector" and (
             not isinstance(self.output, DetectorOutputSpec)
             or not isinstance(self.postprocess, DetectorPostprocessSpec)
@@ -431,7 +450,7 @@ class ModelEntry:
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to Contract A 0.1.0 modelEntry mapping."""
-        return {
+        payload: dict[str, object] = {
             "role": self.role,
             "file": self.file,
             "sha256": self.sha256,
@@ -440,6 +459,32 @@ class ModelEntry:
             "output": self.output.to_dict(),
             "postprocess": self.postprocess.to_dict(),
         }
+        if self.precision == "int8" and self.calibration_dataset_hash is not None:
+            payload["calibration_dataset_hash"] = self.calibration_dataset_hash
+        return payload
+
+
+def _validate_provenance_fields(
+    source_git_hash: str | None,
+    git_dirty: bool | None,
+    library_versions: dict[str, str],
+    prefix: str,
+) -> None:
+    if source_git_hash is None:
+        if git_dirty is not None:
+            raise ValueError(f"{prefix}.git_dirty must be None when source_git_hash is None")
+    else:
+        if not isinstance(source_git_hash, str) or _GIT_HASH_RE.match(source_git_hash) is None:
+            raise ValueError(
+                f"{prefix}.source_git_hash must match ^[0-9a-f]{{7,40}}$, got {source_git_hash!r}"
+            )
+        if not isinstance(git_dirty, bool):
+            raise ValueError(f"{prefix}.git_dirty must be a bool when source_git_hash is set")
+    if not library_versions:
+        raise ValueError(f"{prefix}.library_versions must not be empty")
+    for name, version in library_versions.items():
+        _validate_non_empty_str(name, f"{prefix}.library_versions key")
+        _validate_non_empty_str(version, f"{prefix}.library_versions[{name!r}]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,29 +498,12 @@ class ProvenanceRecord:
 
     def __post_init__(self) -> None:
         _validate_sha256(self.weights_sha256, "ProvenanceRecord.weights_sha256")
-        if self.source_git_hash is None:
-            if self.git_dirty is not None:
-                raise ValueError(
-                    "ProvenanceRecord.git_dirty must be None when source_git_hash is None"
-                )
-        else:
-            if (
-                not isinstance(self.source_git_hash, str)
-                or _GIT_HASH_RE.match(self.source_git_hash) is None
-            ):
-                raise ValueError(
-                    "ProvenanceRecord.source_git_hash must match ^[0-9a-f]{7,40}$, "
-                    f"got {self.source_git_hash!r}"
-                )
-            if not isinstance(self.git_dirty, bool):
-                raise ValueError(
-                    "ProvenanceRecord.git_dirty must be a bool when source_git_hash is set"
-                )
-        if not self.library_versions:
-            raise ValueError("ProvenanceRecord.library_versions must not be empty")
-        for name, version in self.library_versions.items():
-            _validate_non_empty_str(name, "ProvenanceRecord.library_versions key")
-            _validate_non_empty_str(version, f"ProvenanceRecord.library_versions[{name!r}]")
+        _validate_provenance_fields(
+            self.source_git_hash,
+            self.git_dirty,
+            self.library_versions,
+            "ProvenanceRecord",
+        )
 
     def to_dict(self) -> dict[str, object]:
         """Serialize provenance record with sorted library_versions keys."""
@@ -602,4 +630,592 @@ class DraftManifestFragment:
             "model": self.model.to_dict(),
             "provenance": self.provenance.to_dict(),
             "parity": self.parity.to_summary_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class QuantizeRequest:
+    """Validated CLI request parameters for INT8 quantization."""
+
+    model_path: Path
+    fragment_path: Path
+    calib_dir: Path
+    eval_dir: Path
+    out_dir: Path
+    max_map_drop: float = 0.02
+    max_exact_match_drop: float = 0.03
+    latency_warmup: int = 5
+    latency_runs: int = 30
+
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.max_map_drop) or not (0.0 <= self.max_map_drop <= 1.0):
+            raise ValueError(
+                f"QuantizeRequest.max_map_drop must be in [0.0, 1.0], got {self.max_map_drop!r}"
+            )
+        if not _is_finite_number(self.max_exact_match_drop) or not (
+            0.0 <= self.max_exact_match_drop <= 1.0
+        ):
+            raise ValueError(
+                "QuantizeRequest.max_exact_match_drop must be in [0.0, 1.0], "
+                f"got {self.max_exact_match_drop!r}"
+            )
+        if not _is_strict_int(self.latency_warmup) or self.latency_warmup < 0:
+            raise ValueError(
+                f"QuantizeRequest.latency_warmup must be >= 0, got {self.latency_warmup!r}"
+            )
+        if not _is_strict_int(self.latency_runs) or self.latency_runs < 1:
+            raise ValueError(
+                f"QuantizeRequest.latency_runs must be >= 1, got {self.latency_runs!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class ImageFileRecord:
+    """Canonical image file metadata with raw-byte SHA-256."""
+
+    rel_path: str
+    abs_path: Path
+    sha256: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        _validate_non_empty_str(self.rel_path, "ImageFileRecord.rel_path")
+        _validate_sha256(self.sha256, "ImageFileRecord.sha256")
+        if not _is_strict_int(self.size_bytes) or self.size_bytes < 1:
+            raise ValueError(
+                f"ImageFileRecord.size_bytes must be an integer >= 1, got {self.size_bytes!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class DetectorBox:
+    """Bounding box in original image pixel coordinates (xyxy)."""
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    class_id: int = 0
+    score: float | None = None
+
+    def __post_init__(self) -> None:
+        for name, val in (("x1", self.x1), ("y1", self.y1), ("x2", self.x2), ("y2", self.y2)):
+            if not _is_finite_number(val):
+                raise ValueError(f"DetectorBox.{name} must be finite, got {val!r}")
+        if float(self.x2) <= float(self.x1):
+            raise ValueError(f"DetectorBox.x2 ({self.x2}) must be > x1 ({self.x1})")
+        if float(self.y2) <= float(self.y1):
+            raise ValueError(f"DetectorBox.y2 ({self.y2}) must be > y1 ({self.y1})")
+        if not _is_strict_int(self.class_id) or self.class_id < 0:
+            raise ValueError(f"DetectorBox.class_id must be >= 0, got {self.class_id!r}")
+        if self.score is not None and (
+            not _is_finite_number(self.score) or not (0.0 <= float(self.score) <= 1.0)
+        ):
+            raise ValueError(f"DetectorBox.score must be in [0.0, 1.0], got {self.score!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class DetectorEvalSample:
+    """Single labeled evaluation sample for detector mAP@0.5."""
+
+    image: ImageFileRecord
+    boxes: tuple[DetectorBox, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class OcrEvalSample:
+    """Single labeled evaluation sample for plate OCR."""
+
+    image: ImageFileRecord
+    text: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError(f"OcrEvalSample.text must be a str, got {type(self.text).__name__}")
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetProvenance:
+    """Verified disjoint calibration and held-out evaluation dataset records."""
+
+    calib_images: tuple[ImageFileRecord, ...]
+    eval_images: tuple[ImageFileRecord, ...]
+    calibration_dataset_hash: str
+    eval_dataset_hash: str
+    overlap_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.calib_images:
+            raise ValueError("DatasetProvenance.calib_images must not be empty")
+        if not self.eval_images:
+            raise ValueError("DatasetProvenance.eval_images must not be empty")
+        _validate_sha256(
+            self.calibration_dataset_hash,
+            "DatasetProvenance.calibration_dataset_hash",
+        )
+        _validate_sha256(self.eval_dataset_hash, "DatasetProvenance.eval_dataset_hash")
+        if not _is_strict_int(self.overlap_count) or self.overlap_count != 0:
+            raise ValueError(
+                f"DatasetProvenance.overlap_count must be 0, got {self.overlap_count!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class QuantizationConfig:
+    """Static QDQ quantization settings targeting ARM64 CPU ONNX Runtime."""
+
+    op_types_to_quantize: tuple[str, ...]
+    format: Literal["QDQ"] = "QDQ"
+    per_channel: bool = True
+    activation_type: QuantizationDType = "QInt8"
+    weight_type: QuantizationDType = "QInt8"
+    activation_symmetric: bool = False
+    weight_symmetric: bool = True
+    reduce_range: bool = False
+    calibrate_method: CalibrateMethodName = "MinMax"
+
+    def __post_init__(self) -> None:
+        if self.format != "QDQ":
+            raise ValueError(f"QuantizationConfig.format must be 'QDQ', got {self.format!r}")
+        if self.activation_type not in ("QInt8", "QUInt8"):
+            raise ValueError(
+                f"QuantizationConfig.activation_type invalid: {self.activation_type!r}"
+            )
+        if self.weight_type not in ("QInt8", "QUInt8"):
+            raise ValueError(f"QuantizationConfig.weight_type invalid: {self.weight_type!r}")
+        if self.calibrate_method not in ("MinMax", "Entropy", "Percentile"):
+            raise ValueError(
+                f"QuantizationConfig.calibrate_method invalid: {self.calibrate_method!r}"
+            )
+        for flag_name, flag_val in (
+            ("per_channel", self.per_channel),
+            ("activation_symmetric", self.activation_symmetric),
+            ("weight_symmetric", self.weight_symmetric),
+            ("reduce_range", self.reduce_range),
+        ):
+            if not isinstance(flag_val, bool):
+                raise ValueError(f"QuantizationConfig.{flag_name} must be a bool")
+        if not self.op_types_to_quantize:
+            raise ValueError("QuantizationConfig.op_types_to_quantize must not be empty")
+        for idx, op_type in enumerate(self.op_types_to_quantize):
+            _validate_non_empty_str(op_type, f"QuantizationConfig.op_types_to_quantize[{idx}]")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize quantization configuration for accuracy-report.json."""
+        return {
+            "format": self.format,
+            "per_channel": self.per_channel,
+            "activation_type": self.activation_type,
+            "weight_type": self.weight_type,
+            "activation_symmetric": self.activation_symmetric,
+            "weight_symmetric": self.weight_symmetric,
+            "reduce_range": self.reduce_range,
+            "calibrate_method": self.calibrate_method,
+            "op_types_to_quantize": list(self.op_types_to_quantize),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class QuantizedOnnxArtifact:
+    """Validated INT8 ONNX model artifact and extracted graph I/O descriptors."""
+
+    onnx_path: Path
+    sha256: str
+    size_bytes: int
+    input_name: str
+    input_shape: tuple[TensorDim, ...]
+    input_dtype: TensorDType
+    output_tensors: tuple[OutputTensorDescriptor, ...]
+
+    def __post_init__(self) -> None:
+        _validate_sha256(self.sha256, "QuantizedOnnxArtifact.sha256")
+        if not _is_strict_int(self.size_bytes) or self.size_bytes < 1:
+            raise ValueError(
+                f"QuantizedOnnxArtifact.size_bytes must be >= 1, got {self.size_bytes!r}"
+            )
+        _validate_non_empty_str(self.input_name, "QuantizedOnnxArtifact.input_name")
+        _validate_shape(self.input_shape, "QuantizedOnnxArtifact.input_shape")
+        if self.input_dtype not in _VALID_DTYPES:
+            raise ValueError(f"QuantizedOnnxArtifact.input_dtype invalid: {self.input_dtype!r}")
+        if not self.output_tensors:
+            raise ValueError("QuantizedOnnxArtifact.output_tensors must not be empty")
+
+
+@dataclass(frozen=True, slots=True)
+class DetectorAccuracyMetrics:
+    """Detector accuracy metrics aligned with Contract A 0.1.0 detectorMetrics."""
+
+    map_50: float
+
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.map_50) or not (0.0 <= float(self.map_50) <= 1.0):
+            raise ValueError(
+                f"DetectorAccuracyMetrics.map_50 must be in [0.0, 1.0], got {self.map_50!r}"
+            )
+
+    def to_dict(self) -> dict[str, float]:
+        """Serialize to Contract A 0.1.0 detectorMetrics mapping."""
+        return {"map_50": float(self.map_50)}
+
+
+@dataclass(frozen=True, slots=True)
+class OcrAccuracyMetrics:
+    """OCR accuracy metrics aligned with Contract A 0.1.0 ocrMetrics."""
+
+    plate_exact_match: float
+    char_accuracy: float
+
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.plate_exact_match) or not (
+            0.0 <= float(self.plate_exact_match) <= 1.0
+        ):
+            raise ValueError(
+                "OcrAccuracyMetrics.plate_exact_match must be in [0.0, 1.0], "
+                f"got {self.plate_exact_match!r}"
+            )
+        if not _is_finite_number(self.char_accuracy) or not (
+            0.0 <= float(self.char_accuracy) <= 1.0
+        ):
+            raise ValueError(
+                "OcrAccuracyMetrics.char_accuracy must be in [0.0, 1.0], "
+                f"got {self.char_accuracy!r}"
+            )
+
+    def to_dict(self) -> dict[str, float]:
+        """Serialize to Contract A 0.1.0 ocrMetrics mapping."""
+        return {
+            "plate_exact_match": float(self.plate_exact_match),
+            "char_accuracy": float(self.char_accuracy),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LatencyStats:
+    """Single-model host CPU ONNX Runtime inference latency statistics."""
+
+    mean_ms: float
+    median_ms: float
+    p95_ms: float
+    min_ms: float
+    warmup_runs: int
+    timed_runs: int
+    host_arch: str
+    provider: Literal["CPUExecutionProvider"] = "CPUExecutionProvider"
+    intra_op_num_threads: int = 1
+
+    def __post_init__(self) -> None:
+        for name, val in (
+            ("mean_ms", self.mean_ms),
+            ("median_ms", self.median_ms),
+            ("p95_ms", self.p95_ms),
+            ("min_ms", self.min_ms),
+        ):
+            if not _is_finite_number(val) or float(val) < 0.0:
+                raise ValueError(f"LatencyStats.{name} must be finite and >= 0.0, got {val!r}")
+        if not _is_strict_int(self.warmup_runs) or self.warmup_runs < 0:
+            raise ValueError(f"LatencyStats.warmup_runs must be >= 0, got {self.warmup_runs!r}")
+        if not _is_strict_int(self.timed_runs) or self.timed_runs < 1:
+            raise ValueError(f"LatencyStats.timed_runs must be >= 1, got {self.timed_runs!r}")
+        _validate_non_empty_str(self.host_arch, "LatencyStats.host_arch")
+        if self.provider != "CPUExecutionProvider":
+            raise ValueError(
+                f"LatencyStats.provider must be 'CPUExecutionProvider', got {self.provider!r}"
+            )
+        if not _is_strict_int(self.intra_op_num_threads) or self.intra_op_num_threads < 1:
+            raise ValueError(
+                f"LatencyStats.intra_op_num_threads must be >= 1, got {self.intra_op_num_threads!r}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize latency statistics mapping."""
+        return {
+            "mean_ms": float(self.mean_ms),
+            "median_ms": float(self.median_ms),
+            "p95_ms": float(self.p95_ms),
+            "min_ms": float(self.min_ms),
+            "warmup_runs": self.warmup_runs,
+            "timed_runs": self.timed_runs,
+            "host_arch": self.host_arch,
+            "provider": self.provider,
+            "intra_op_num_threads": self.intra_op_num_threads,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class HostCpuLatencyComparison:
+    """FP32 vs INT8 host CPU latency comparison."""
+
+    fp32: LatencyStats
+    int8: LatencyStats
+    speedup_ratio: float
+
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.speedup_ratio) or float(self.speedup_ratio) <= 0.0:
+            raise ValueError(
+                f"HostCpuLatencyComparison.speedup_ratio must be > 0.0, got {self.speedup_ratio!r}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize host CPU latency comparison."""
+        return {
+            "fp32": self.fp32.to_dict(),
+            "int8": self.int8.to_dict(),
+            "speedup_ratio": float(self.speedup_ratio),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSizeComparison:
+    """FP32 vs INT8 ONNX file size comparison."""
+
+    fp32_bytes: int
+    int8_bytes: int
+    size_ratio: float
+    reduction_percent: float
+
+    def __post_init__(self) -> None:
+        if not _is_strict_int(self.fp32_bytes) or self.fp32_bytes < 1:
+            raise ValueError(
+                f"ModelSizeComparison.fp32_bytes must be >= 1, got {self.fp32_bytes!r}"
+            )
+        if not _is_strict_int(self.int8_bytes) or self.int8_bytes < 1:
+            raise ValueError(
+                f"ModelSizeComparison.int8_bytes must be >= 1, got {self.int8_bytes!r}"
+            )
+        if not _is_finite_number(self.size_ratio) or float(self.size_ratio) <= 0.0:
+            raise ValueError(
+                f"ModelSizeComparison.size_ratio must be > 0.0, got {self.size_ratio!r}"
+            )
+        if not _is_finite_number(self.reduction_percent):
+            raise ValueError(
+                "ModelSizeComparison.reduction_percent must be finite, "
+                f"got {self.reduction_percent!r}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize model size comparison."""
+        return {
+            "fp32_bytes": self.fp32_bytes,
+            "int8_bytes": self.int8_bytes,
+            "size_ratio": float(self.size_ratio),
+            "reduction_percent": float(self.reduction_percent),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AccuracyGateResult:
+    """FP32-vs-INT8 accuracy-drop gate outcome."""
+
+    role: ModelRole
+    metric_name: GateMetricName
+    fp32_value: float
+    int8_value: float
+    observed_drop: float
+    max_allowed_drop: float
+    passed: bool
+
+    def __post_init__(self) -> None:
+        if self.role not in _VALID_ROLES:
+            raise ValueError(f"AccuracyGateResult.role invalid: {self.role!r}")
+        if self.metric_name not in ("map_50", "plate_exact_match"):
+            raise ValueError(f"AccuracyGateResult.metric_name invalid: {self.metric_name!r}")
+        for name, val in (
+            ("fp32_value", self.fp32_value),
+            ("int8_value", self.int8_value),
+            ("max_allowed_drop", self.max_allowed_drop),
+        ):
+            if not _is_finite_number(val) or not (0.0 <= float(val) <= 1.0):
+                raise ValueError(f"AccuracyGateResult.{name} must be in [0.0, 1.0], got {val!r}")
+        if not _is_finite_number(self.observed_drop) or not (
+            -1.0 <= float(self.observed_drop) <= 1.0
+        ):
+            raise ValueError(
+                "AccuracyGateResult.observed_drop must be in [-1.0, 1.0], "
+                f"got {self.observed_drop!r}"
+            )
+        if not isinstance(self.passed, bool):
+            raise ValueError("AccuracyGateResult.passed must be a bool")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize gate outcome."""
+        return {
+            "role": self.role,
+            "metric_name": self.metric_name,
+            "fp32_value": float(self.fp32_value),
+            "int8_value": float(self.int8_value),
+            "observed_drop": float(self.observed_drop),
+            "max_allowed_drop": float(self.max_allowed_drop),
+            "passed": self.passed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AccuracyReport:
+    """Complete FP32 vs INT8 accuracy, size, and host CPU latency report."""
+
+    contract_version: str
+    role: ModelRole
+    fp32_model_sha256: str
+    int8_model_sha256: str
+    calibration_dataset_hash: str
+    eval_dataset_hash: str
+    quantization_config: QuantizationConfig
+    fp32_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics
+    int8_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics
+    metric_deltas: dict[str, float]
+    gate: AccuracyGateResult
+    releasable: bool
+    model_size: ModelSizeComparison
+    host_cpu_latency: HostCpuLatencyComparison
+
+    def __post_init__(self) -> None:
+        if self.contract_version != "0.1.0":
+            raise ValueError(
+                f"AccuracyReport.contract_version must be '0.1.0', got {self.contract_version!r}"
+            )
+        if self.role not in _VALID_ROLES:
+            raise ValueError(f"AccuracyReport.role invalid: {self.role!r}")
+        _validate_sha256(self.fp32_model_sha256, "AccuracyReport.fp32_model_sha256")
+        _validate_sha256(self.int8_model_sha256, "AccuracyReport.int8_model_sha256")
+        _validate_sha256(
+            self.calibration_dataset_hash,
+            "AccuracyReport.calibration_dataset_hash",
+        )
+        _validate_sha256(self.eval_dataset_hash, "AccuracyReport.eval_dataset_hash")
+        if self.gate.role != self.role:
+            raise ValueError("AccuracyReport.gate.role must match AccuracyReport.role")
+        if not isinstance(self.releasable, bool) or self.releasable != self.gate.passed:
+            raise ValueError("AccuracyReport.releasable must equal gate.passed")
+        if self.role == "detector" and (
+            not isinstance(self.fp32_metrics, DetectorAccuracyMetrics)
+            or not isinstance(self.int8_metrics, DetectorAccuracyMetrics)
+            or set(self.metric_deltas.keys()) != {"map_50_drop"}
+        ):
+            raise ValueError(
+                "Detector AccuracyReport requires DetectorAccuracyMetrics and {'map_50_drop'}"
+            )
+        if self.role == "ocr" and (
+            not isinstance(self.fp32_metrics, OcrAccuracyMetrics)
+            or not isinstance(self.int8_metrics, OcrAccuracyMetrics)
+            or set(self.metric_deltas.keys()) != {"plate_exact_match_drop", "char_accuracy_drop"}
+        ):
+            raise ValueError(
+                "OCR AccuracyReport requires OcrAccuracyMetrics and "
+                "{'plate_exact_match_drop', 'char_accuracy_drop'}"
+            )
+        for key, delta in self.metric_deltas.items():
+            if not _is_finite_number(delta) or not (-1.0 <= float(delta) <= 1.0):
+                raise ValueError(
+                    f"AccuracyReport.metric_deltas[{key!r}] must be in [-1.0, 1.0], got {delta!r}"
+                )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to accuracy-report.schema.json payload."""
+        return {
+            "contract_version": self.contract_version,
+            "role": self.role,
+            "fp32_model_sha256": self.fp32_model_sha256,
+            "int8_model_sha256": self.int8_model_sha256,
+            "calibration_dataset_hash": self.calibration_dataset_hash,
+            "eval_dataset_hash": self.eval_dataset_hash,
+            "quantization_config": self.quantization_config.to_dict(),
+            "fp32_metrics": self.fp32_metrics.to_dict(),
+            "int8_metrics": self.int8_metrics.to_dict(),
+            "metric_deltas": {k: float(v) for k, v in sorted(self.metric_deltas.items())},
+            "gate": self.gate.to_dict(),
+            "releasable": self.releasable,
+            "model_size": self.model_size.to_dict(),
+            "host_cpu_latency": self.host_cpu_latency.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class QuantizeProvenanceRecord:
+    """Deterministic quantization input provenance metadata."""
+
+    fp32_model_sha256: str
+    source_git_hash: str | None
+    git_dirty: bool | None
+    library_versions: dict[str, str]
+
+    def __post_init__(self) -> None:
+        _validate_sha256(
+            self.fp32_model_sha256,
+            "QuantizeProvenanceRecord.fp32_model_sha256",
+        )
+        _validate_provenance_fields(
+            self.source_git_hash,
+            self.git_dirty,
+            self.library_versions,
+            "QuantizeProvenanceRecord",
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize quantization provenance record."""
+        return {
+            "fp32_model_sha256": self.fp32_model_sha256,
+            "source_git_hash": self.source_git_hash,
+            "git_dirty": self.git_dirty,
+            "library_versions": dict(sorted(self.library_versions.items())),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Int8ManifestFragment:
+    """Releasable manifest.int8.fragment.json payload aligned with Contract A 0.1.0."""
+
+    contract_version: str
+    source_git_hash: str | None
+    model: ModelEntry
+    eval_dataset_hash: str
+    fp32_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics
+    int8_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics
+    gate: AccuracyGateResult
+    releasable: bool
+    provenance: QuantizeProvenanceRecord
+
+    def __post_init__(self) -> None:
+        if self.contract_version != "0.1.0":
+            raise ValueError(
+                f"Int8ManifestFragment.contract_version must be '0.1.0', "
+                f"got {self.contract_version!r}"
+            )
+        if self.source_git_hash != self.provenance.source_git_hash:
+            raise ValueError(
+                "Int8ManifestFragment.source_git_hash must match provenance.source_git_hash"
+            )
+        if self.model.precision != "int8":
+            raise ValueError("Int8ManifestFragment.model must have precision='int8'")
+        _validate_sha256(self.eval_dataset_hash, "Int8ManifestFragment.eval_dataset_hash")
+        if self.gate.role != self.model.role:
+            raise ValueError("Int8ManifestFragment.gate.role must match model.role")
+        if not self.gate.passed or self.releasable is not True:
+            raise ValueError(
+                "Int8ManifestFragment requires a passing AccuracyGateResult and releasable=True"
+            )
+        if self.model.role == "detector" and (
+            not isinstance(self.fp32_metrics, DetectorAccuracyMetrics)
+            or not isinstance(self.int8_metrics, DetectorAccuracyMetrics)
+        ):
+            raise ValueError("Detector Int8ManifestFragment requires DetectorAccuracyMetrics")
+        if self.model.role == "ocr" and (
+            not isinstance(self.fp32_metrics, OcrAccuracyMetrics)
+            or not isinstance(self.int8_metrics, OcrAccuracyMetrics)
+        ):
+            raise ValueError("OCR Int8ManifestFragment requires OcrAccuracyMetrics")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to int8-manifest-fragment.schema.json payload."""
+        return {
+            "contract_version": self.contract_version,
+            "source_git_hash": self.source_git_hash,
+            "model": self.model.to_dict(),
+            "eval_dataset_hash": self.eval_dataset_hash,
+            "metrics": {
+                "fp32": self.fp32_metrics.to_dict(),
+                "int8": self.int8_metrics.to_dict(),
+            },
+            "gate": self.gate.to_dict(),
+            "releasable": self.releasable,
+            "provenance": self.provenance.to_dict(),
         }

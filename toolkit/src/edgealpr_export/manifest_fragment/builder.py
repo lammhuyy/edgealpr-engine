@@ -3,24 +3,228 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
-from edgealpr_export.errors import ManifestValidationError
+from edgealpr_export.errors import ManifestValidationError, MetadataError
 from edgealpr_export.export.checkpoints import LoadedCheckpoint
 from edgealpr_export.export.exporter import ExportedOnnxArtifact
 from edgealpr_export.manifest_fragment.provenance import compute_sha256
+from edgealpr_export.manifest_fragment.validator import validate_schema_payload
 from edgealpr_export.types import (
+    AccuracyGateResult,
+    ColorOrder,
+    DetectorAccuracyMetrics,
     DetectorOutputSemantics,
     DetectorOutputSpec,
     DetectorPostprocessSpec,
+    DetectorScoreSemantics,
     DraftManifestFragment,
+    InputTensorSpec,
+    Int8ManifestFragment,
+    LetterboxResizePolicy,
+    MeanStdNormalization,
     ModelEntry,
+    ModelRole,
+    NormalizationSpec,
+    OcrAccuracyMetrics,
     OcrOutputSemantics,
     OcrOutputSpec,
     OcrPostprocessSpec,
+    OcrScoreSemantics,
+    OutputTensorDescriptor,
     ParityReport,
     ProvenanceRecord,
+    QuantizedOnnxArtifact,
+    QuantizeProvenanceRecord,
+    ResizePolicy,
+    ScaleNormalization,
+    StretchResizePolicy,
+    TensorDim,
+    TensorDType,
+    TensorLayout,
 )
+
+BoxFormat = str
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedFp32Fragment:
+    """Validated Feature 001 FP32 manifest fragment and associated model/charset."""
+
+    fragment_path: Path
+    model_path: Path
+    model: ModelEntry
+    source_git_hash: str | None
+    charset: tuple[str, ...] | None = None
+    charset_path: Path | None = None
+
+
+def _parse_normalization(raw: Mapping[str, Any]) -> NormalizationSpec:
+    if "scale" in raw:
+        return ScaleNormalization(scale=float(raw["scale"]))
+    mean_raw = tuple(float(v) for v in raw["mean"])
+    std_raw = tuple(float(v) for v in raw["std"])
+    return MeanStdNormalization(mean=mean_raw, std=std_raw)
+
+
+def _parse_resize_policy(raw: Mapping[str, Any]) -> ResizePolicy:
+    if raw["mode"] == "letterbox":
+        return LetterboxResizePolicy(pad_value=int(raw["pad_value"]))
+    return StretchResizePolicy()
+
+
+def _parse_input_spec(raw: Mapping[str, Any]) -> InputTensorSpec:
+    shape_tuple = tuple(
+        cast(TensorDim, int(dim) if dim is not None else None) for dim in raw["shape"]
+    )
+    return InputTensorSpec(
+        tensor_name=str(raw["tensor_name"]),
+        shape=shape_tuple,
+        dtype=cast(TensorDType, raw["dtype"]),
+        layout=cast(TensorLayout, raw["layout"]),
+        color_order=cast(ColorOrder, raw["color_order"]),
+        normalization=_parse_normalization(raw["normalization"]),
+        resize_policy=_parse_resize_policy(raw["resize_policy"]),
+    )
+
+
+def _parse_output_tensors(raw_list: list[Mapping[str, Any]]) -> tuple[OutputTensorDescriptor, ...]:
+    return tuple(
+        OutputTensorDescriptor(
+            tensor_name=str(item["tensor_name"]),
+            shape=tuple(
+                cast(TensorDim, int(dim) if dim is not None else None) for dim in item["shape"]
+            ),
+            dtype=cast(TensorDType, item["dtype"]),
+        )
+        for item in raw_list
+    )
+
+
+def load_fp32_fragment(model_path: Path, fragment_path: Path) -> LoadedFp32Fragment:
+    """Load and validate Feature 001 manifest.fragment.json alongside an FP32 ONNX model."""
+    try:
+        raw_text = fragment_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise MetadataError(f"Unable to read manifest fragment {fragment_path}: {exc}") from exc
+
+    try:
+        parsed_raw = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ManifestValidationError(
+            f"Invalid JSON in manifest fragment {fragment_path}: {exc}"
+        ) from exc
+
+    if not isinstance(parsed_raw, dict):
+        raise ManifestValidationError(
+            f"Manifest fragment {fragment_path} must contain a JSON object."
+        )
+
+    schema_errors = validate_schema_payload(
+        parsed_raw,
+        "draft-manifest-fragment.schema.json",
+        label="FP32 draft fragment",
+    )
+    if schema_errors:
+        raise ManifestValidationError("; ".join(schema_errors))
+
+    model_dict = cast(dict[str, Any], parsed_raw["model"])
+    actual_sha256 = compute_sha256(model_path)
+    expected_sha256 = str(model_dict["sha256"])
+    if actual_sha256 != expected_sha256:
+        raise ManifestValidationError(
+            f"FP32 ONNX model SHA-256 mismatch for {model_path}: "
+            f"fragment declares {expected_sha256}, actual file is {actual_sha256}."
+        )
+
+    role = cast(ModelRole, model_dict["role"])
+    input_spec = _parse_input_spec(cast(Mapping[str, Any], model_dict["input"]))
+    output_dict = cast(dict[str, Any], model_dict["output"])
+    output_tensors = _parse_output_tensors(cast(list[Mapping[str, Any]], output_dict["tensors"]))
+    sem_dict = cast(dict[str, Any], output_dict["semantics"])
+    post_dict = cast(dict[str, Any], model_dict["postprocess"])
+
+    charset: tuple[str, ...] | None = None
+    charset_path: Path | None = None
+
+    if role == "detector":
+        output_spec: DetectorOutputSpec | OcrOutputSpec = DetectorOutputSpec(
+            tensors=output_tensors,
+            semantics=DetectorOutputSemantics(
+                box_format=cast(Any, sem_dict["box_format"]),
+                coords_normalized=bool(sem_dict["coords_normalized"]),
+                nms_applied=bool(sem_dict["nms_applied"]),
+                score_semantics=cast(DetectorScoreSemantics, sem_dict["score_semantics"]),
+            ),
+        )
+        postprocess_spec: DetectorPostprocessSpec | OcrPostprocessSpec = DetectorPostprocessSpec(
+            conf_threshold=float(post_dict["conf_threshold"]),
+            nms_iou_threshold=float(post_dict["nms_iou_threshold"]),
+        )
+    else:
+        output_spec = OcrOutputSpec(
+            tensors=output_tensors,
+            semantics=OcrOutputSemantics(
+                score_semantics=cast(OcrScoreSemantics, sem_dict["score_semantics"]),
+            ),
+        )
+        ocr_post = OcrPostprocessSpec(
+            charset_file=str(post_dict["charset_file"]),
+            blank_token_index=int(post_dict["blank_token_index"]),
+            decoding=cast(Any, post_dict["decoding"]),
+        )
+        postprocess_spec = ocr_post
+
+        frag_dir = fragment_path.parent.resolve()
+        resolved_charset = (frag_dir / ocr_post.charset_file).resolve()
+        if not resolved_charset.is_relative_to(frag_dir):
+            raise ManifestValidationError(
+                f"OCR charset_file escapes fragment directory: {ocr_post.charset_file}"
+            )
+        if not resolved_charset.is_file():
+            raise ManifestValidationError(f"OCR charset_file not found: {resolved_charset}")
+        lines = resolved_charset.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            raise ManifestValidationError(f"OCR charset_file is empty: {resolved_charset}")
+        if not (0 <= ocr_post.blank_token_index < len(lines)):
+            raise ManifestValidationError(
+                f"OCR blank_token_index ({ocr_post.blank_token_index}) out of range "
+                f"[0, {len(lines) - 1}]"
+            )
+        last_dim = output_tensors[0].shape[-1]
+        if last_dim is not None and len(lines) != last_dim:
+            raise ManifestValidationError(
+                f"OCR charset_file length ({len(lines)}) does not match output class dim "
+                f"({last_dim})"
+            )
+        charset = tuple(lines)
+        charset_path = resolved_charset
+
+    try:
+        model_entry = ModelEntry(
+            role=role,
+            file=str(model_dict["file"]),
+            sha256=expected_sha256,
+            precision="fp32",
+            input=input_spec,
+            output=output_spec,
+            postprocess=postprocess_spec,
+        )
+    except ValueError as exc:
+        raise ManifestValidationError(f"Invalid FP32 model entry in fragment: {exc}") from exc
+
+    source_git_hash = cast(str | None, parsed_raw["source_git_hash"])
+    return LoadedFp32Fragment(
+        fragment_path=fragment_path,
+        model_path=model_path,
+        model=model_entry,
+        source_git_hash=source_git_hash,
+        charset=charset,
+        charset_path=charset_path,
+    )
 
 
 def write_charset_file(charset: tuple[str, ...], path: Path) -> None:
@@ -89,9 +293,14 @@ def build_draft_manifest_fragment(
     )
 
 
+def _serialize_json_mapping(payload: Mapping[str, object]) -> str:
+    """Serialize a mapping deterministically with sorted keys and LF ending."""
+    return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
 def serialize_fragment(fragment: DraftManifestFragment) -> str:
     """Serialize DraftManifestFragment deterministically with sorted keys and LF ending."""
-    return json.dumps(fragment.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+    return _serialize_json_mapping(fragment.to_dict())
 
 
 def write_fragment_file(fragment: DraftManifestFragment, path: Path) -> None:
@@ -99,3 +308,67 @@ def write_fragment_file(fragment: DraftManifestFragment, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write(serialize_fragment(fragment))
+
+
+def build_int8_manifest_fragment(
+    *,
+    fp32_fragment: LoadedFp32Fragment,
+    int8_artifact: QuantizedOnnxArtifact,
+    calibration_dataset_hash: str,
+    eval_dataset_hash: str,
+    fp32_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics,
+    int8_metrics: DetectorAccuracyMetrics | OcrAccuracyMetrics,
+    gate: AccuracyGateResult,
+    provenance: QuantizeProvenanceRecord,
+) -> Int8ManifestFragment:
+    """Assemble a deterministic Contract A 0.1.0-aligned Int8ManifestFragment."""
+    fp32_model = fp32_fragment.model
+    output_spec: DetectorOutputSpec | OcrOutputSpec
+    if fp32_model.role == "detector":
+        if not isinstance(fp32_model.output, DetectorOutputSpec):
+            raise ManifestValidationError("Detector INT8 fragment requires DetectorOutputSpec.")
+        output_spec = DetectorOutputSpec(
+            tensors=int8_artifact.output_tensors,
+            semantics=fp32_model.output.semantics,
+        )
+    else:
+        if not isinstance(fp32_model.output, OcrOutputSpec):
+            raise ManifestValidationError("OCR INT8 fragment requires OcrOutputSpec.")
+        output_spec = OcrOutputSpec(
+            tensors=int8_artifact.output_tensors,
+            semantics=fp32_model.output.semantics,
+        )
+
+    int8_entry = ModelEntry(
+        role=fp32_model.role,
+        file=int8_artifact.onnx_path.name,
+        sha256=int8_artifact.sha256,
+        precision="int8",
+        calibration_dataset_hash=calibration_dataset_hash,
+        input=fp32_model.input,
+        output=output_spec,
+        postprocess=fp32_model.postprocess,
+    )
+    return Int8ManifestFragment(
+        contract_version="0.1.0",
+        source_git_hash=provenance.source_git_hash,
+        model=int8_entry,
+        eval_dataset_hash=eval_dataset_hash,
+        fp32_metrics=fp32_metrics,
+        int8_metrics=int8_metrics,
+        gate=gate,
+        releasable=True,
+        provenance=provenance,
+    )
+
+
+def serialize_int8_fragment(fragment: Int8ManifestFragment) -> str:
+    """Serialize Int8ManifestFragment deterministically with sorted keys and LF ending."""
+    return _serialize_json_mapping(fragment.to_dict())
+
+
+def write_int8_fragment_file(fragment: Int8ManifestFragment, path: Path) -> None:
+    """Write deterministic UTF-8 manifest.int8.fragment.json."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(serialize_int8_fragment(fragment))

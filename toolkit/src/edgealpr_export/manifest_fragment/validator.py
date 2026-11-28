@@ -44,37 +44,46 @@ def _extract_ocr_class_dim(model_obj: Mapping[str, Any]) -> int | None:
     return None
 
 
-def validate_draft_manifest_fragment(
-    fragment_data: Mapping[str, Any],
-    staging_dir: Path,
-) -> None:
-    """Validate fragment against bundled schemas, Contract A 0.1.0 modelEntry, and staging files."""
-    fragment_schema = _load_bundled_schema("draft-manifest-fragment.schema.json")
-    contract_schema = _load_bundled_schema("manifest.schema.json")
-
-    Draft202012Validator.check_schema(fragment_schema)
-    Draft202012Validator.check_schema(contract_schema)
-
+def validate_schema_payload(
+    payload: Mapping[str, Any],
+    schema_filename: str,
+    *,
+    label: str = "payload",
+) -> list[str]:
+    """Validate a JSON mapping against a bundled Draft 2020-12 schema."""
+    schema = _load_bundled_schema(schema_filename)
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema, format_checker=FormatChecker())
     errors: list[str] = []
-
-    frag_validator = Draft202012Validator(fragment_schema, format_checker=FormatChecker())
-    for err in sorted(
-        frag_validator.iter_errors(fragment_data), key=lambda e: list(e.absolute_path)
-    ):
+    for err in sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path)):
         path = ".".join(str(p) for p in err.absolute_path) or "<root>"
-        errors.append(f"fragment schema [{path}]: {err.message}")
+        errors.append(f"{label} [{path}]: {err.message}")
+    return errors
 
+
+def _validate_model_entry_contract(model_obj: object) -> list[str]:
+    contract_schema = _load_bundled_schema("manifest.schema.json")
+    Draft202012Validator.check_schema(contract_schema)
     model_entry_schema: dict[str, Any] = {
         "$schema": contract_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
         "$defs": contract_schema["$defs"],
         "$ref": "#/$defs/modelEntry",
     }
     model_validator = Draft202012Validator(model_entry_schema, format_checker=FormatChecker())
-    model_obj = fragment_data.get("model")
+    errors: list[str] = []
     for err in sorted(model_validator.iter_errors(model_obj), key=lambda e: list(e.absolute_path)):
         path = ".".join(str(p) for p in err.absolute_path) or "<model>"
         errors.append(f"contract 0.1.0 modelEntry [{path}]: {err.message}")
+    return errors
 
+
+def _validate_fragment_artifacts(
+    model_obj: object,
+    staging_dir: Path,
+    *,
+    forbidden_globs: tuple[str, ...],
+) -> list[str]:
+    errors: list[str] = []
     if isinstance(model_obj, Mapping):
         input_obj = model_obj.get("input")
         if isinstance(input_obj, Mapping):
@@ -139,12 +148,82 @@ def validate_draft_manifest_fragment(
                                     f"({expected_classes})"
                                 )
 
-    for forbidden_ext in ("*.engine", "*.plan"):
+    for forbidden_ext in forbidden_globs:
         for forbidden_file in staging_dir.rglob(forbidden_ext):
             errors.append(
-                f"Forbidden serialized engine artifact in output directory: "
+                f"Forbidden serialized engine/cache artifact in output directory: "
                 f"{forbidden_file.relative_to(staging_dir)}"
             )
 
+    return errors
+
+
+def _validate_fragment_common(
+    fragment_data: Mapping[str, Any],
+    *,
+    fragment_schema_name: str,
+    staging_dir: Path,
+    forbidden_globs: tuple[str, ...],
+) -> None:
+    errors: list[str] = []
+    errors.extend(
+        validate_schema_payload(
+            fragment_data,
+            fragment_schema_name,
+            label="fragment schema",
+        )
+    )
+    model_obj = fragment_data.get("model")
+    errors.extend(_validate_model_entry_contract(model_obj))
+    errors.extend(
+        _validate_fragment_artifacts(
+            model_obj,
+            staging_dir,
+            forbidden_globs=forbidden_globs,
+        )
+    )
+    if errors:
+        raise ManifestValidationError("; ".join(errors))
+
+
+def validate_draft_manifest_fragment(
+    fragment_data: Mapping[str, Any],
+    staging_dir: Path,
+) -> None:
+    """Validate FP32 fragment against bundled schemas, Contract A 0.1.0, and staging files."""
+    _validate_fragment_common(
+        fragment_data,
+        fragment_schema_name="draft-manifest-fragment.schema.json",
+        staging_dir=staging_dir,
+        forbidden_globs=("*.engine", "*.plan"),
+    )
+
+
+def validate_int8_manifest_fragment(
+    fragment_data: Mapping[str, Any],
+    staging_dir: Path,
+) -> None:
+    """Validate INT8 fragment against bundled schemas, Contract A 0.1.0, and staging files."""
+    _validate_fragment_common(
+        fragment_data,
+        fragment_schema_name="int8-manifest-fragment.schema.json",
+        staging_dir=staging_dir,
+        forbidden_globs=("*.engine", "*.plan", "*.cache"),
+    )
+
+
+def validate_accuracy_report(report_data: Mapping[str, Any]) -> None:
+    """Validate FP32-vs-INT8 accuracy report against accuracy-report.schema.json."""
+    errors = validate_schema_payload(
+        report_data,
+        "accuracy-report.schema.json",
+        label="accuracy report schema",
+    )
+    gate = report_data.get("gate")
+    if isinstance(gate, Mapping):
+        if report_data.get("releasable") != gate.get("passed"):
+            errors.append("accuracy report: releasable must match gate.passed")
+        if gate.get("role") != report_data.get("role"):
+            errors.append("accuracy report: gate.role must match role")
     if errors:
         raise ManifestValidationError("; ".join(errors))

@@ -45,3 +45,27 @@ class ManifestValidationError(ExportError):
     """Raised when draft manifest fragment schema or semantic checks fail."""
 
     exit_code: ClassVar[int] = 1
+
+
+class DatasetOverlapError(ExportError):
+    """Raised when calibration and evaluation datasets share one or more file hashes."""
+
+    exit_code: ClassVar[int] = 3
+
+
+class AccuracyGateError(ExportError):
+    """Raised when INT8 accuracy drop exceeds the configured maximum allowed drop."""
+
+    exit_code: ClassVar[int] = 4
+
+
+class QuantizationError(ExportError):
+    """Raised when FP32-to-INT8 quantization or quantized ONNX validation fails."""
+
+    exit_code: ClassVar[int] = 1
+
+
+class EvaluationError(ExportError):
+    """Raised when held-out evaluation or latency benchmarking fails."""
+
+    exit_code: ClassVar[int] = 1

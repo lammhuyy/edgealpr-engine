@@ -12,18 +12,19 @@ from typing import Annotated, cast
 
 import typer
 
-from edgealpr_export.errors import ExportError, InputValidationError
+from edgealpr_export.errors import ExportError, InputValidationError, QuantizationError
 from edgealpr_export.export.checkpoints import load_checkpoint
 from edgealpr_export.export.exporter import export_fp32_onnx
 from edgealpr_export.manifest_fragment.builder import (
     build_draft_manifest_fragment,
+    load_fp32_fragment,
     write_charset_file,
     write_fragment_file,
 )
 from edgealpr_export.manifest_fragment.provenance import collect_provenance
 from edgealpr_export.manifest_fragment.validator import validate_draft_manifest_fragment
 from edgealpr_export.parity.verifier import verify_parity
-from edgealpr_export.types import ExportRequest, ModelRole, OcrPostprocessSpec
+from edgealpr_export.types import ExportRequest, ModelRole, OcrPostprocessSpec, QuantizeRequest
 
 app = typer.Typer(
     name="edgealpr-export",
@@ -251,6 +252,156 @@ def export_command(
             rtol=rtol,
         )
         _run_export(request)
+    except ExportError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+
+
+def _validate_readable_file(path: Path, label: str) -> None:
+    if not path.exists():
+        raise InputValidationError(f"{label} path does not exist: {path}")
+    if not path.is_file():
+        raise InputValidationError(f"{label} path is not a regular file: {path}")
+    if not os.access(path, os.R_OK):
+        raise InputValidationError(f"{label} file is not readable: {path}")
+
+
+def _validate_readable_dir(path: Path, label: str) -> None:
+    if not path.exists():
+        raise InputValidationError(f"{label} path does not exist: {path}")
+    if not path.is_dir():
+        raise InputValidationError(f"{label} path is not a directory: {path}")
+    if not os.access(path, os.R_OK | os.X_OK):
+        raise InputValidationError(f"{label} directory is not readable: {path}")
+
+
+def build_quantize_request(
+    *,
+    model: Path,
+    fragment: Path | None,
+    calib_dir: Path,
+    eval_dir: Path,
+    out: Path,
+    max_map_drop: float,
+    max_exact_match_drop: float,
+    latency_warmup: int,
+    latency_runs: int,
+) -> QuantizeRequest:
+    """Validate quantize CLI inputs and build an immutable QuantizeRequest."""
+    for name, val in (
+        ("--max-map-drop", max_map_drop),
+        ("--max-exact-match-drop", max_exact_match_drop),
+    ):
+        if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+            raise InputValidationError(
+                f"Invalid {name} value {val!r}: must be a finite number in [0.0, 1.0]."
+            )
+    if latency_warmup < 0:
+        raise InputValidationError(
+            f"Invalid --latency-warmup value {latency_warmup!r}: must be >= 0."
+        )
+    if latency_runs < 1:
+        raise InputValidationError(f"Invalid --latency-runs value {latency_runs!r}: must be >= 1.")
+
+    _validate_readable_file(model, "Model")
+    resolved_fragment = (
+        fragment if fragment is not None else model.parent / "manifest.fragment.json"
+    )
+    _validate_readable_file(resolved_fragment, "Fragment")
+    _validate_readable_dir(calib_dir, "Calibration")
+    _validate_readable_dir(eval_dir, "Evaluation")
+
+    if out.exists() and not out.is_dir():
+        raise InputValidationError(f"Output path exists and is not a directory: {out}")
+    if not _is_creatable_dir(out):
+        raise InputValidationError(f"Output directory is not writable: {out}")
+
+    return QuantizeRequest(
+        model_path=model,
+        fragment_path=resolved_fragment,
+        calib_dir=calib_dir,
+        eval_dir=eval_dir,
+        out_dir=out,
+        max_map_drop=max_map_drop,
+        max_exact_match_drop=max_exact_match_drop,
+        latency_warmup=latency_warmup,
+        latency_runs=latency_runs,
+    )
+
+
+def _run_quantize(request: QuantizeRequest) -> None:
+    """Execute INT8 quantization, held-out evaluation, and accuracy gating."""
+    _ = load_fp32_fragment(request.model_path, request.fragment_path)
+    raise QuantizationError(
+        "INT8 quantization pipeline is not yet implemented (pending tasks T009-T024)."
+    )
+
+
+@app.command("quantize")
+def quantize_command(
+    model: Annotated[
+        Path,
+        typer.Option("--model", help="Path to Feature 001 FP32 ONNX model."),
+    ],
+    calib_dir: Annotated[
+        Path,
+        typer.Option("--calib-dir", help="Directory of calibration images."),
+    ],
+    eval_dir: Annotated[
+        Path,
+        typer.Option("--eval-dir", help="Directory of held-out evaluation images and labels.json."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option(
+            "--out",
+            help="Output directory for INT8 ONNX, report, and manifest fragment.",
+        ),
+    ],
+    fragment: Annotated[
+        Path | None,
+        typer.Option(
+            "--fragment",
+            help="Path to Feature 001 manifest.fragment.json (defaults alongside --model).",
+        ),
+    ] = None,
+    max_map_drop: Annotated[
+        float,
+        typer.Option(
+            "--max-map-drop",
+            help="Maximum allowed detector mAP@0.5 drop on [0.0, 1.0] scale (0.02 = 2 points).",
+        ),
+    ] = 0.02,
+    max_exact_match_drop: Annotated[
+        float,
+        typer.Option(
+            "--max-exact-match-drop",
+            help="Maximum allowed OCR exact-match drop on [0.0, 1.0] scale (0.03 = 3 points).",
+        ),
+    ] = 0.03,
+    latency_warmup: Annotated[
+        int,
+        typer.Option("--latency-warmup", help="Warmup runs for host CPU latency measurement."),
+    ] = 5,
+    latency_runs: Annotated[
+        int,
+        typer.Option("--latency-runs", help="Timed runs for host CPU latency measurement."),
+    ] = 30,
+) -> None:
+    """Quantize an FP32 detector or OCR ONNX model to ARM-suitable INT8 and run accuracy gates."""
+    try:
+        request = build_quantize_request(
+            model=model,
+            fragment=fragment,
+            calib_dir=calib_dir,
+            eval_dir=eval_dir,
+            out=out,
+            max_map_drop=max_map_drop,
+            max_exact_match_drop=max_exact_match_drop,
+            latency_warmup=latency_warmup,
+            latency_runs=latency_runs,
+        )
+        _run_quantize(request)
     except ExportError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=exc.exit_code) from exc
