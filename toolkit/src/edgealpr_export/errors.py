@@ -69,3 +69,15 @@ class EvaluationError(ExportError):
     """Raised when held-out evaluation or latency benchmarking fails."""
 
     exit_code: ClassVar[int] = 1
+
+
+class PackageValidationError(ExportError):
+    """Raised when model package schema, semantic, checksum, or ONNX checks fail."""
+
+    exit_code: ClassVar[int] = 1
+
+
+class GoldenGenerationError(ExportError):
+    """Raised when golden test fixture generation fails."""
+
+    exit_code: ClassVar[int] = 1

@@ -37,6 +37,28 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GIT_HASH_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _RELATIVE_ONNX_FILE_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.onnx$")
 _RELATIVE_FILE_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+_RELATIVE_NPY_FILE_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.npy$")
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+_PACKAGE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_UTC_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+_GOLDEN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+ValidationCategory = Literal[
+    "json",
+    "schema",
+    "semantic",
+    "checksum",
+    "charset",
+    "onnx",
+    "forbidden_file",
+    "golden",
+]
+_VALID_VALIDATION_CATEGORIES: frozenset[str] = frozenset(
+    {"json", "schema", "semantic", "checksum", "charset", "onnx", "forbidden_file", "golden"}
+)
 
 
 def _is_strict_int(value: object) -> TypeGuard[int]:
@@ -1219,3 +1241,359 @@ class Int8ManifestFragment:
             "releasable": self.releasable,
             "provenance": self.provenance.to_dict(),
         }
+
+
+def _validate_package_name(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or _PACKAGE_NAME_RE.match(value) is None:
+        raise ValueError(f"{field_name} must match ^[a-z0-9][a-z0-9._-]{{0,63}}$, got {value!r}")
+
+
+def _validate_semver(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or _SEMVER_RE.match(value) is None:
+        raise ValueError(f"{field_name} must be valid semver, got {value!r}")
+
+
+def _validate_utc_timestamp(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or _UTC_TIMESTAMP_RE.match(value) is None:
+        raise ValueError(f"{field_name} must be ISO-8601 UTC (...Z), got {value!r}")
+
+
+def _validate_git_hash(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or _GIT_HASH_RE.match(value) is None:
+        raise ValueError(f"{field_name} must match ^[0-9a-f]{{7,40}}$, got {value!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class RoleMetricsBundle:
+    """Validated FP32 (and optional INT8) metrics for a single model role."""
+
+    fp32: DetectorAccuracyMetrics | OcrAccuracyMetrics
+    int8: DetectorAccuracyMetrics | OcrAccuracyMetrics | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fp32, DetectorAccuracyMetrics | OcrAccuracyMetrics):
+            raise ValueError(
+                "RoleMetricsBundle.fp32 must be DetectorAccuracyMetrics or OcrAccuracyMetrics"
+            )
+        if self.int8 is not None and type(self.int8) is not type(self.fp32):
+            raise ValueError(
+                f"RoleMetricsBundle.int8 ({type(self.int8).__name__}) "
+                f"must match fp32 type ({type(self.fp32).__name__})"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize role metrics bundle to Contract A 0.1.0 mapping."""
+        payload: dict[str, object] = {"fp32": self.fp32.to_dict()}
+        if self.int8 is not None:
+            payload["int8"] = self.int8.to_dict()
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class PackageMetrics:
+    """Top-level Contract A 0.1.0 manifest.json metrics section."""
+
+    eval_dataset_hash: str
+    detector: RoleMetricsBundle
+    ocr: RoleMetricsBundle
+
+    def __post_init__(self) -> None:
+        _validate_sha256(self.eval_dataset_hash, "PackageMetrics.eval_dataset_hash")
+        if not isinstance(self.detector.fp32, DetectorAccuracyMetrics):
+            raise ValueError("PackageMetrics.detector must hold DetectorAccuracyMetrics")
+        if not isinstance(self.ocr.fp32, OcrAccuracyMetrics):
+            raise ValueError("PackageMetrics.ocr must hold OcrAccuracyMetrics")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize to Contract A 0.1.0 metrics mapping."""
+        return {
+            "eval_dataset_hash": self.eval_dataset_hash,
+            "detector": self.detector.to_dict(),
+            "ocr": self.ocr.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PackageManifest:
+    """Top-level Contract A 0.1.0 model package manifest."""
+
+    contract_version: str
+    package_name: str
+    package_version: str
+    created_utc: str
+    source_git_hash: str
+    models: tuple[ModelEntry, ...]
+    metrics: PackageMetrics
+
+    def __post_init__(self) -> None:
+        if self.contract_version != "0.1.0":
+            raise ValueError(
+                f"PackageManifest.contract_version must be '0.1.0', got {self.contract_version!r}"
+            )
+        _validate_package_name(self.package_name, "PackageManifest.package_name")
+        _validate_semver(self.package_version, "PackageManifest.package_version")
+        _validate_utc_timestamp(self.created_utc, "PackageManifest.created_utc")
+        _validate_git_hash(self.source_git_hash, "PackageManifest.source_git_hash")
+        if not self.models:
+            raise ValueError("PackageManifest.models must contain at least one model")
+
+        seen_pairs: set[tuple[str, str]] = set()
+        roles_present: set[str] = set()
+        int8_roles: set[str] = set()
+        for entry in self.models:
+            pair = (entry.role, entry.precision)
+            if pair in seen_pairs:
+                raise ValueError(
+                    f"PackageManifest.models contains duplicate (role={entry.role!r}, "
+                    f"precision={entry.precision!r})"
+                )
+            seen_pairs.add(pair)
+            roles_present.add(entry.role)
+            if entry.precision == "int8":
+                int8_roles.add(entry.role)
+
+        for required_role in ("detector", "ocr"):
+            if required_role not in roles_present:
+                raise ValueError(
+                    f"PackageManifest.models is missing required role {required_role!r}"
+                )
+
+        if ("detector" in int8_roles) != (self.metrics.detector.int8 is not None):
+            raise ValueError(
+                "PackageManifest.metrics.detector.int8 must be present "
+                "iff an int8 detector is packaged"
+            )
+        if ("ocr" in int8_roles) != (self.metrics.ocr.int8 is not None):
+            raise ValueError(
+                "PackageManifest.metrics.ocr.int8 must be present iff an int8 ocr model is packaged"
+            )
+
+    def to_deterministic_dict(self) -> dict[str, object]:
+        """Serialize Contract A 0.1.0 manifest excluding created_utc for determinism checks."""
+        return {
+            "contract_version": self.contract_version,
+            "package_name": self.package_name,
+            "package_version": self.package_version,
+            "source_git_hash": self.source_git_hash,
+            "models": [entry.to_dict() for entry in self.models],
+            "metrics": self.metrics.to_dict(),
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize complete Contract A 0.1.0 manifest.json payload."""
+        payload = self.to_deterministic_dict()
+        payload["created_utc"] = self.created_utc
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class PackageRequest:
+    """Validated CLI request parameters for `edgealpr-export package`."""
+
+    package_name: str
+    package_version: str
+    out_dir: Path
+    detector_fp32: Path | None = None
+    detector_fp32_fragment: Path | None = None
+    detector_int8: Path | None = None
+    detector_int8_fragment: Path | None = None
+    detector_report: Path | None = None
+    ocr_fp32: Path | None = None
+    ocr_fp32_fragment: Path | None = None
+    ocr_int8: Path | None = None
+    ocr_int8_fragment: Path | None = None
+    ocr_report: Path | None = None
+    charset_path: Path | None = None
+    source_git_hash: str | None = None
+    schema_path: Path | None = None
+    created_utc: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_package_name(self.package_name, "PackageRequest.package_name")
+        _validate_semver(self.package_version, "PackageRequest.package_version")
+        if self.detector_fp32 is None and self.detector_int8 is None:
+            raise ValueError(
+                "PackageRequest requires at least one detector model "
+                "(--detector-fp32 or --detector-int8)"
+            )
+        if self.ocr_fp32 is None and self.ocr_int8 is None:
+            raise ValueError(
+                "PackageRequest requires at least one OCR model (--ocr-fp32 or --ocr-int8)"
+            )
+        if self.source_git_hash is not None:
+            _validate_git_hash(self.source_git_hash, "PackageRequest.source_git_hash")
+        if self.created_utc is not None:
+            _validate_utc_timestamp(self.created_utc, "PackageRequest.created_utc")
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationIssue:
+    """Single actionable validation defect detected inside a model package."""
+
+    category: ValidationCategory
+    path: str
+    message: str
+
+    def __post_init__(self) -> None:
+        if self.category not in _VALID_VALIDATION_CATEGORIES:
+            raise ValueError(f"ValidationIssue.category invalid: {self.category!r}")
+        _validate_non_empty_str(self.path, "ValidationIssue.path")
+        _validate_non_empty_str(self.message, "ValidationIssue.message")
+
+    def format_line(self) -> str:
+        """Format issue as a concise, single-line diagnostic."""
+        return f"INVALID [{self.category}] {self.path}: {self.message}"
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationReport:
+    """Structured outcome of validating a Contract A 0.1.0 model package."""
+
+    package_dir: Path
+    valid: bool
+    package_name: str | None = None
+    package_version: str | None = None
+    model_count: int = 0
+    golden_case_count: int = 0
+    issues: tuple[ValidationIssue, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.valid, bool):
+            raise ValueError("ValidationReport.valid must be a bool")
+        if self.valid != (len(self.issues) == 0):
+            raise ValueError("ValidationReport.valid must be True iff issues is empty")
+        if not _is_strict_int(self.model_count) or self.model_count < 0:
+            raise ValueError(f"ValidationReport.model_count must be >= 0, got {self.model_count!r}")
+        if not _is_strict_int(self.golden_case_count) or self.golden_case_count < 0:
+            raise ValueError(
+                f"ValidationReport.golden_case_count must be >= 0, got {self.golden_case_count!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class PrecisionTolerance:
+    """Numerical tolerance (atol, rtol) for a precision tier in golden/suite.json."""
+
+    atol: float
+    rtol: float
+
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.atol) or float(self.atol) < 0.0:
+            raise ValueError(
+                f"PrecisionTolerance.atol must be finite and >= 0.0, got {self.atol!r}"
+            )
+        if not _is_finite_number(self.rtol) or float(self.rtol) < 0.0:
+            raise ValueError(
+                f"PrecisionTolerance.rtol must be finite and >= 0.0, got {self.rtol!r}"
+            )
+
+    def to_dict(self) -> dict[str, float]:
+        """Serialize tolerance mapping."""
+        return {"atol": float(self.atol), "rtol": float(self.rtol)}
+
+
+@dataclass(frozen=True, slots=True)
+class GoldenCase:
+    """Single golden test case pairing a role/precision with .npy tensor paths."""
+
+    id: str
+    role: ModelRole
+    precision: Precision
+    input: str
+    outputs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or _GOLDEN_ID_RE.match(self.id) is None:
+            raise ValueError(f"GoldenCase.id must match ^[A-Za-z0-9._-]+$, got {self.id!r}")
+        if self.role not in _VALID_ROLES:
+            raise ValueError(f"GoldenCase.role invalid: {self.role!r}")
+        if self.precision not in ("fp32", "int8"):
+            raise ValueError(f"GoldenCase.precision invalid: {self.precision!r}")
+        if not isinstance(self.input, str) or _RELATIVE_NPY_FILE_RE.match(self.input) is None:
+            raise ValueError(
+                f"GoldenCase.input must be a safe relative .npy path, got {self.input!r}"
+            )
+        if not self.outputs:
+            raise ValueError("GoldenCase.outputs must contain at least one output path")
+        for idx, out_rel in enumerate(self.outputs):
+            if not isinstance(out_rel, str) or _RELATIVE_NPY_FILE_RE.match(out_rel) is None:
+                raise ValueError(
+                    f"GoldenCase.outputs[{idx}] must be a safe relative .npy path, got {out_rel!r}"
+                )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize golden case mapping."""
+        return {
+            "id": self.id,
+            "role": self.role,
+            "precision": self.precision,
+            "input": self.input,
+            "outputs": list(self.outputs),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class GoldenSuite:
+    """Golden test suite descriptor matching golden/suite.json."""
+
+    contract_version: str
+    tolerances: dict[Precision, PrecisionTolerance]
+    cases: tuple[GoldenCase, ...]
+
+    def __post_init__(self) -> None:
+        if self.contract_version != "0.1.0":
+            raise ValueError(
+                f"GoldenSuite.contract_version must be '0.1.0', got {self.contract_version!r}"
+            )
+        if "fp32" not in self.tolerances:
+            raise ValueError("GoldenSuite.tolerances must include 'fp32'")
+        for key in self.tolerances:
+            if key not in ("fp32", "int8"):
+                raise ValueError(f"GoldenSuite.tolerances has invalid key {key!r}")
+        if not self.cases:
+            raise ValueError("GoldenSuite.cases must contain at least one case")
+        seen_ids: set[str] = set()
+        for case in self.cases:
+            if case.id in seen_ids:
+                raise ValueError(f"GoldenSuite.cases contains duplicate id {case.id!r}")
+            seen_ids.add(case.id)
+            if case.precision not in self.tolerances:
+                raise ValueError(
+                    f"GoldenSuite.cases[{case.id!r}] uses precision {case.precision!r} "
+                    "which is missing from tolerances"
+                )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize golden/suite.json payload."""
+        ordered_tolerances: dict[str, dict[str, float]] = {}
+        for prec in ("fp32", "int8"):
+            if prec in self.tolerances:
+                ordered_tolerances[prec] = self.tolerances[prec].to_dict()
+        return {
+            "contract_version": self.contract_version,
+            "tolerances": ordered_tolerances,
+            "cases": [case.to_dict() for case in self.cases],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class GoldenRequest:
+    """Validated CLI request parameters for `edgealpr-export golden`."""
+
+    out_dir: Path
+    package_name: str = "edgealpr-golden-fixture"
+    package_version: str = "0.1.0"
+    source_git_hash: str | None = None
+    include_int8: bool = True
+    schema_path: Path | None = None
+    created_utc: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_package_name(self.package_name, "GoldenRequest.package_name")
+        _validate_semver(self.package_version, "GoldenRequest.package_version")
+        if not isinstance(self.include_int8, bool):
+            raise ValueError("GoldenRequest.include_int8 must be a bool")
+        if self.source_git_hash is not None:
+            _validate_git_hash(self.source_git_hash, "GoldenRequest.source_git_hash")
+        if self.created_utc is not None:
+            _validate_utc_timestamp(self.created_utc, "GoldenRequest.created_utc")

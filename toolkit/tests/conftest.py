@@ -345,3 +345,77 @@ def ocr_calib_and_eval_dirs(tmp_path: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     return calib_dir, eval_dir
+
+
+@pytest.fixture
+def quantized_detector_dir(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    detector_calib_and_eval_dirs: tuple[Path, Path],
+) -> Path:
+    """Quantize the exported detector ONNX model and emit a passing accuracy report."""
+    from typer.testing import CliRunner
+
+    from edgealpr_export.cli import app
+
+    calib_dir, eval_dir = detector_calib_and_eval_dirs
+    out_dir = tmp_path / "quantized_detector"
+    res = CliRunner().invoke(
+        app,
+        [
+            "quantize",
+            "--model",
+            str(exported_detector_dir / "detector.onnx"),
+            "--calib-dir",
+            str(calib_dir),
+            "--eval-dir",
+            str(eval_dir),
+            "--out",
+            str(out_dir),
+            "--max-map-drop",
+            "1.0",
+            "--latency-warmup",
+            "1",
+            "--latency-runs",
+            "2",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    return out_dir
+
+
+@pytest.fixture
+def quantized_ocr_dir(
+    tmp_path: Path,
+    exported_ocr_dir: Path,
+    ocr_calib_and_eval_dirs: tuple[Path, Path],
+) -> Path:
+    """Quantize the exported OCR ONNX model and emit a passing accuracy report."""
+    from typer.testing import CliRunner
+
+    from edgealpr_export.cli import app
+
+    calib_dir, eval_dir = ocr_calib_and_eval_dirs
+    out_dir = tmp_path / "quantized_ocr"
+    res = CliRunner().invoke(
+        app,
+        [
+            "quantize",
+            "--model",
+            str(exported_ocr_dir / "ocr.onnx"),
+            "--calib-dir",
+            str(calib_dir),
+            "--eval-dir",
+            str(eval_dir),
+            "--out",
+            str(out_dir),
+            "--max-exact-match-drop",
+            "1.0",
+            "--latency-warmup",
+            "1",
+            "--latency-runs",
+            "2",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    return out_dir
