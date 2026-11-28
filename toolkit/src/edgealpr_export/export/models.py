@@ -12,6 +12,7 @@ from edgealpr_export.errors import CheckpointError
 from edgealpr_export.types import ModelRole
 
 ActivationName = Literal["relu", "silu"]
+DEFAULT_LPRNET_NUM_CLASSES: int = 37
 
 SUPPORTED_ARCHS: dict[ModelRole, frozenset[str]] = {
     "detector": frozenset({"yolox_tiny"}),
@@ -378,7 +379,11 @@ class SmallBasicBlock(nn.Module):
 class LprNet(nn.Module):
     """STN-free pure-CNN CTC plate OCR network emitting [N, 18, num_classes] logits."""
 
-    def __init__(self, num_classes: int = 37, dropout_rate: float = 0.0) -> None:
+    def __init__(
+        self,
+        num_classes: int = DEFAULT_LPRNET_NUM_CLASSES,
+        dropout_rate: float = 0.0,
+    ) -> None:
         super().__init__()
         if num_classes < 2:
             raise CheckpointError(f"LprNet num_classes must be >= 2, got {num_classes}")
@@ -478,7 +483,7 @@ def build_model(role: ModelRole, arch: str, arch_config: Mapping[str, object]) -
         return YoloxTiny(num_classes=num_classes, width=width, depth=depth, act=act_val)
 
     if arch == "lprnet":
-        num_classes = _require_int(arch_config, "num_classes", 37)
+        num_classes = _require_int(arch_config, "num_classes", DEFAULT_LPRNET_NUM_CLASSES)
         dropout_rate = _require_float(arch_config, "dropout_rate", 0.0)
         return LprNet(num_classes=num_classes, dropout_rate=dropout_rate)
 

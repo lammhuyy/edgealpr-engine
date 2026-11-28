@@ -63,10 +63,10 @@ def detect_git_state(cwd: Path | None = None) -> tuple[str | None, bool | None]:
             check=False,
         )
     except OSError:
-        return commit_hash, None
+        return None, None
 
     if status_proc.returncode != 0:
-        return commit_hash, None
+        return None, None
 
     is_dirty = bool(status_proc.stdout.strip())
     return commit_hash, is_dirty

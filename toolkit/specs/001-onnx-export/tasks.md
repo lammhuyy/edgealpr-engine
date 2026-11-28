@@ -157,9 +157,9 @@ description: "Actionable, dependency-ordered task list for 001-onnx-export"
 
 **Purpose**: Verify all Constitution Principle VI engineering quality gates, non-goal boundaries, and end-to-end quickstart scenarios.
 
-- [ ] T035 Run static typing and lint/format gates (`mypy --strict src tests`, `ruff check src tests`, `ruff format --check src tests`) and resolve all issues across `src/edgealpr_export/` and `tests/`
-- [ ] T036 Run full test suite (`pytest -v`) and verify zero out-of-scope artifacts (`.engine`, `.plan`, quantized models, training artifacts) are produced across all test scenarios
-- [ ] T037 Validate all end-to-end scenarios documented in `specs/001-onnx-export/quickstart.md` (detector export, OCR export, double-run determinism check, failure rollback checks)
+- [X] T035 Run static typing and lint/format gates (`mypy --strict src tests`, `ruff check src tests`, `ruff format --check src tests`) and resolve all issues across `src/edgealpr_export/` and `tests/`
+- [X] T036 Run full test suite (`pytest -v`) and verify zero out-of-scope artifacts (`.engine`, `.plan`, quantized models, training artifacts) are produced across all test scenarios
+- [X] T037 Validate all end-to-end scenarios documented in `specs/001-onnx-export/quickstart.md` (detector export, OCR export, double-run determinism check, failure rollback checks)
 
 ---
 
@@ -234,3 +234,11 @@ T023: Implement Draft 2020-12 validator in src/edgealpr_export/manifest_fragment
 1. **Increment 1 (MVP)**: Setup + Foundational + US1 + US2 → Validated FP32 ONNX exports with automatic parity gating.
 2. **Increment 2 (Contract & Reproducibility)**: US3 + US4 → Contract A `0.1.0`-validated `manifest.fragment.json` + OCR `charset.txt` + verified double-run determinism.
 3. **Increment 3 (Hardening & Quality Gates)**: US5 + Polish → Exhaustive error diagnostics, `mypy --strict`, `ruff`, full `pytest`, and `quickstart.md` verification.
+
+---
+
+## Phase 9: Convergence
+
+- [X] T038 Reject `nms_applied=True` for NMS-free `yolox_tiny` checkpoints in `src/edgealpr_export/export/checkpoints.py` and add unit test coverage in `tests/unit/test_checkpoints.py` per plan: NMS outside graph constraint (partial)
+- [X] T039 Validate OCR `charset` length against resolved model `num_classes` in `src/edgealpr_export/export/checkpoints.py` and against the exported output tensor class dimension in `src/edgealpr_export/manifest_fragment/validator.py`, adding tests in `tests/unit/test_checkpoints.py` and `tests/contract/test_manifest_fragment_contract.py` per FR-007 (partial)
+- [X] T040 Handle `git status --porcelain` failure in `detect_git_state()` in `src/edgealpr_export/manifest_fragment/provenance.py` without returning an invalid `(commit_hash, None)` pair that raises an uncaught `ValueError` in `ProvenanceRecord`, and add unit test coverage in `tests/unit/test_provenance.py` per FR-005 (partial)

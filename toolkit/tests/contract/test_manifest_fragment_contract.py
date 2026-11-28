@@ -105,3 +105,24 @@ def test_validator_rejects_engine_files_and_bad_blank_index(
     (out_dir / "forbidden.engine").write_bytes(b"trt")
     with pytest.raises(ManifestValidationError, match="Forbidden"):
         validate_draft_manifest_fragment(fragment, out_dir)
+
+
+def test_validator_rejects_ocr_charset_length_mismatch(
+    tmp_path: Path,
+    ocr_checkpoint_path: Path,
+) -> None:
+    """Validator rejects OCR fragments whose charset_file length differs from output classes."""
+    runner = CliRunner()
+    out_dir = tmp_path / "ocr_out"
+    res = runner.invoke(
+        app,
+        ["export", "--role", "ocr", "--weights", str(ocr_checkpoint_path), "--out", str(out_dir)],
+    )
+    assert res.exit_code == 0, res.output
+
+    fragment: dict[str, Any] = json.loads(
+        (out_dir / "manifest.fragment.json").read_text(encoding="utf-8")
+    )
+    fragment["model"]["output"]["tensors"][0]["shape"] = [None, 18, 10]
+    with pytest.raises(ManifestValidationError, match="charset_file length"):
+        validate_draft_manifest_fragment(fragment, out_dir)

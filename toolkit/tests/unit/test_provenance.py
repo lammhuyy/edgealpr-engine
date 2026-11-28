@@ -6,6 +6,8 @@ import hashlib
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from edgealpr_export.manifest_fragment.provenance import (
     collect_library_versions,
     collect_provenance,
@@ -72,3 +74,41 @@ def test_detect_git_state_clean_dirty_and_outside_repo(tmp_path: Path) -> None:
     assert prov.source_git_hash is None
     assert prov.git_dirty is None
     assert prov.weights_sha256 == compute_sha256(weights_file)
+
+
+def test_detect_git_state_and_collect_provenance_handle_git_status_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failures in `git status --porcelain` degrade cleanly to (None, None) provenance."""
+    weights_file = tmp_path / "model.pt"
+    weights_file.write_bytes(b"weights")
+    commit_hex = "a" * 40
+
+    def _fake_run_nonzero(
+        cmd: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{commit_hex}\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="status failed")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run_nonzero)
+    assert detect_git_state(tmp_path) == (None, None)
+    prov_nonzero = collect_provenance(weights_file, repo_dir=tmp_path)
+    assert prov_nonzero.source_git_hash is None
+    assert prov_nonzero.git_dirty is None
+
+    def _fake_run_oserror(
+        cmd: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{commit_hex}\n", stderr="")
+        raise OSError("git status failed")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run_oserror)
+    assert detect_git_state(tmp_path) == (None, None)
+    prov_oserror = collect_provenance(weights_file, repo_dir=tmp_path)
+    assert prov_oserror.source_git_hash is None
+    assert prov_oserror.git_dirty is None

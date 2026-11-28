@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from edgealpr_export.errors import CheckpointError, MetadataError
-from edgealpr_export.export.models import build_model
+from edgealpr_export.export.models import DEFAULT_LPRNET_NUM_CLASSES, build_model
 from edgealpr_export.types import (
     BoxFormat,
     ColorOrder,
@@ -215,6 +215,7 @@ def _parse_input_spec(raw: object) -> InputTensorSpec:
 
 def _parse_detector_specs(
     spec: Mapping[str, object],
+    arch: str,
 ) -> tuple[DetectorOutputSemantics, DetectorPostprocessSpec]:
     sem_map = _as_mapping(_require_key(spec, "output_semantics", "spec"), "spec.output_semantics")
     box_raw = _require_str(sem_map, "box_format", "spec.output_semantics")
@@ -224,6 +225,11 @@ def _parse_detector_specs(
 
     coords_normalized = _require_bool(sem_map, "coords_normalized", "spec.output_semantics")
     nms_applied = _require_bool(sem_map, "nms_applied", "spec.output_semantics")
+    if arch == "yolox_tiny" and nms_applied:
+        raise MetadataError(
+            "spec.output_semantics.nms_applied must be false for 'yolox_tiny' "
+            "(NMS is strictly outside the ONNX graph)."
+        )
     score_raw = _require_str(sem_map, "score_semantics", "spec.output_semantics")
     if score_raw == "class_prob":
         det_score: DetectorScoreSemantics = "class_prob"
@@ -256,6 +262,7 @@ def _parse_detector_specs(
 
 def _parse_ocr_specs(
     spec: Mapping[str, object],
+    arch: str,
     arch_config: Mapping[str, object],
 ) -> tuple[OcrOutputSemantics, OcrPostprocessSpec, tuple[str, ...]]:
     sem_map = _as_mapping(_require_key(spec, "output_semantics", "spec"), "spec.output_semantics")
@@ -301,10 +308,22 @@ def _parse_ocr_specs(
         raise MetadataError("spec.postprocess.charset_file must be a non-empty relative filename.")
 
     num_classes_cfg = arch_config.get("num_classes")
-    if num_classes_cfg is not None and num_classes_cfg != len(charset):
+    resolved_num_classes: int | None
+    if num_classes_cfg is not None:
+        if not isinstance(num_classes_cfg, int) or isinstance(num_classes_cfg, bool):
+            raise MetadataError(
+                f"arch_config.num_classes must be an integer, got {num_classes_cfg!r}."
+            )
+        resolved_num_classes = num_classes_cfg
+    elif arch == "lprnet":
+        resolved_num_classes = DEFAULT_LPRNET_NUM_CLASSES
+    else:
+        resolved_num_classes = None
+
+    if resolved_num_classes is not None and resolved_num_classes != len(charset):
         raise MetadataError(
             f"OCR charset length ({len(charset)}) does not match "
-            f"arch_config.num_classes ({num_classes_cfg})."
+            f"resolved model num_classes ({resolved_num_classes})."
         )
 
     try:
@@ -460,10 +479,10 @@ def load_checkpoint(
     postprocess_spec: DetectorPostprocessSpec | OcrPostprocessSpec
     charset: tuple[str, ...] | None
     if expected_role == "detector":
-        output_semantics, postprocess_spec = _parse_detector_specs(spec)
+        output_semantics, postprocess_spec = _parse_detector_specs(spec, arch_raw)
         charset = None
     else:
-        output_semantics, postprocess_spec, charset = _parse_ocr_specs(spec, arch_config)
+        output_semantics, postprocess_spec, charset = _parse_ocr_specs(spec, arch_raw, arch_config)
 
     model = build_model(expected_role, arch_raw, arch_config)
     try:

@@ -160,3 +160,36 @@ def test_load_checkpoint_rejects_invalid_ocr_charset_blank_and_extra_keys(
     extra_cfg.write_text(json.dumps(extra_key_meta), encoding="utf-8")
     with pytest.raises(MetadataError, match="unsupported keys"):
         load_checkpoint(det_weights, expected_role="detector", config_path=extra_cfg)
+
+
+def test_load_checkpoint_rejects_nms_applied_true_for_yolox_tiny(
+    tmp_path: Path,
+    detector_raw_state_dict_and_config: tuple[Path, Path],
+) -> None:
+    """NMS-free yolox_tiny checkpoints must reject spec.output_semantics.nms_applied=True."""
+    det_weights, _ = detector_raw_state_dict_and_config
+    meta = detector_metadata_dict()
+    assert isinstance(meta["spec"], dict)
+    assert isinstance(meta["spec"]["output_semantics"], dict)
+    meta["spec"]["output_semantics"]["nms_applied"] = True
+    cfg_path = tmp_path / "nms_applied_true.json"
+    cfg_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(MetadataError, match="nms_applied"):
+        load_checkpoint(det_weights, expected_role="detector", config_path=cfg_path)
+
+
+def test_load_checkpoint_rejects_ocr_charset_mismatch_when_num_classes_omitted(
+    tmp_path: Path,
+    ocr_raw_state_dict_and_config: tuple[Path, Path],
+) -> None:
+    """OCR charset length is validated against resolved LPRNet num_classes even when omitted."""
+    ocr_weights, _ = ocr_raw_state_dict_and_config
+    meta = ocr_metadata_dict(charset=["-", "A", "B"], blank_token_index=0)
+    assert isinstance(meta["arch_config"], dict)
+    del meta["arch_config"]["num_classes"]
+    cfg_path = tmp_path / "omitted_num_classes.json"
+    cfg_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(MetadataError, match="num_classes"):
+        load_checkpoint(ocr_weights, expected_role="ocr", config_path=cfg_path)

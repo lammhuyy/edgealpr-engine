@@ -25,6 +25,25 @@ def _load_bundled_schema(filename: str) -> dict[str, Any]:
     return cast(dict[str, Any], parsed)
 
 
+def _extract_ocr_class_dim(model_obj: Mapping[str, Any]) -> int | None:
+    output_obj = model_obj.get("output")
+    if not isinstance(output_obj, Mapping):
+        return None
+    tensors = output_obj.get("tensors")
+    if not isinstance(tensors, list) or not tensors:
+        return None
+    first_tensor = tensors[0]
+    if not isinstance(first_tensor, Mapping):
+        return None
+    out_shape = first_tensor.get("shape")
+    if not isinstance(out_shape, list) or not out_shape:
+        return None
+    last_dim = out_shape[-1]
+    if isinstance(last_dim, int) and not isinstance(last_dim, bool):
+        return last_dim
+    return None
+
+
 def validate_draft_manifest_fragment(
     fragment_data: Mapping[str, Any],
     staging_dir: Path,
@@ -102,11 +121,23 @@ def validate_draft_manifest_fragment(
                         lines = charset_path.read_text(encoding="utf-8").splitlines()
                         if not lines:
                             errors.append("model.postprocess.charset_file must not be empty")
-                        elif isinstance(blank_idx, int) and not (0 <= blank_idx < len(lines)):
-                            errors.append(
-                                f"model.postprocess.blank_token_index ({blank_idx}) "
-                                f"out of range [0, {len(lines) - 1}]"
-                            )
+                        else:
+                            if (
+                                isinstance(blank_idx, int)
+                                and not isinstance(blank_idx, bool)
+                                and not (0 <= blank_idx < len(lines))
+                            ):
+                                errors.append(
+                                    f"model.postprocess.blank_token_index ({blank_idx}) "
+                                    f"out of range [0, {len(lines) - 1}]"
+                                )
+                            expected_classes = _extract_ocr_class_dim(model_obj)
+                            if expected_classes is not None and len(lines) != expected_classes:
+                                errors.append(
+                                    f"model.postprocess.charset_file length ({len(lines)}) "
+                                    f"does not match OCR output class dimension "
+                                    f"({expected_classes})"
+                                )
 
     for forbidden_ext in ("*.engine", "*.plan"):
         for forbidden_file in staging_dir.rglob(forbidden_ext):
