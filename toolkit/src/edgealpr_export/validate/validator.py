@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
-from collections.abc import Mapping
+import struct
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
+
+import numpy as np
+import numpy.typing as npt
+import onnxruntime as ort
 
 from edgealpr_export.errors import InputValidationError
 from edgealpr_export.manifest_fragment.provenance import compute_sha256
@@ -155,12 +161,271 @@ def _validate_ocr_charset(
     return issues
 
 
-def _validate_golden_suite_schema_only(
+def _shapes_compatible_concrete(
+    manifest_shape: Sequence[int | None],
+    actual_shape: tuple[int, ...],
+) -> bool:
+    if len(manifest_shape) != len(actual_shape):
+        return False
+    for expected_dim, actual_dim in zip(manifest_shape, actual_shape, strict=True):
+        if expected_dim is None:
+            if actual_dim < 1:
+                return False
+        elif actual_dim != expected_dim:
+            return False
+    return True
+
+
+def _read_npy_header(npy_path: Path) -> tuple[tuple[int, int], bool, str]:
+    """Read and validate the .npy format magic/version, fortran_order, and dtype descr."""
+    with npy_path.open("rb") as fh:
+        magic = fh.read(6)
+        if magic != b"\x93NUMPY":
+            raise ValueError("Missing \\x93NUMPY magic header")
+        ver_bytes = fh.read(2)
+        if len(ver_bytes) != 2:
+            raise ValueError("Truncated .npy version header")
+        major, minor = ver_bytes[0], ver_bytes[1]
+        if major < 1 or major > 3:
+            raise ValueError(f"Unsupported .npy format version {(major, minor)}")
+        if major == 1:
+            len_bytes = fh.read(2)
+            if len(len_bytes) != 2:
+                raise ValueError("Truncated .npy v1.0 header length")
+            header_len = int(struct.unpack("<H", len_bytes)[0])
+            encoding = "latin1"
+        else:
+            len_bytes = fh.read(4)
+            if len(len_bytes) != 4:
+                raise ValueError("Truncated .npy v2/v3 header length")
+            header_len = int(struct.unpack("<I", len_bytes)[0])
+            encoding = "latin1" if major == 2 else "utf-8"
+
+        header_raw = fh.read(header_len)
+        if len(header_raw) != header_len:
+            raise ValueError("Truncated .npy header dictionary")
+
+    parsed = ast.literal_eval(header_raw.decode(encoding).strip())
+    if not isinstance(parsed, dict):
+        raise ValueError("Invalid .npy header metadata")
+    fortran_order = bool(parsed["fortran_order"])
+    descr = str(parsed["descr"])
+    return (major, minor), fortran_order, descr
+
+
+def _load_and_validate_npy(
+    *,
+    npy_path: Path,
+    expected_shape: Sequence[int | None],
+    expected_dtype: str,
+    issue_path: str,
+) -> tuple[npt.NDArray[Any] | None, list[ValidationIssue]]:
+    issues: list[ValidationIssue] = []
+    if not npy_path.is_file():
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Golden tensor file not found: {npy_path.name}",
+            )
+        )
+        return None, issues
+
+    try:
+        _, fortran_order, descr = _read_npy_header(npy_path)
+    except Exception as exc:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Invalid .npy header in {npy_path.name}: {exc}",
+            )
+        )
+        return None, issues
+
+    if fortran_order:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Golden tensor {npy_path.name} must be C-contiguous (fortran_order=False)",
+            )
+        )
+
+    parsed_dtype = np.dtype(descr)
+    if parsed_dtype.hasobject:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Golden tensor {npy_path.name} must not use object dtype",
+            )
+        )
+        return None, issues
+    if not descr.startswith(("<", "|")):
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=(
+                    f"Golden tensor {npy_path.name} must be little-endian, got descr {descr!r}"
+                ),
+            )
+        )
+
+    try:
+        arr = np.load(npy_path, allow_pickle=False)
+    except Exception as exc:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Unable to load .npy tensor {npy_path.name}: {exc}",
+            )
+        )
+        return None, issues
+
+    if arr.dtype.name != expected_dtype:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=(
+                    f"Golden tensor {npy_path.name} dtype mismatch: "
+                    f"expected {expected_dtype!r}, got {arr.dtype.name!r}"
+                ),
+            )
+        )
+    if not _shapes_compatible_concrete(expected_shape, arr.shape):
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=(
+                    f"Golden tensor {npy_path.name} shape mismatch: "
+                    f"expected compatible with {list(expected_shape)}, got {list(arr.shape)}"
+                ),
+            )
+        )
+    if np.issubdtype(arr.dtype, np.floating) and not bool(np.isfinite(arr).all()):
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Golden tensor {npy_path.name} contains non-finite (NaN or Inf) values",
+            )
+        )
+
+    return arr, issues
+
+
+def _run_golden_case_ort(
+    *,
+    onnx_path: Path,
+    input_name: str,
+    input_arr: npt.NDArray[Any],
+    expected_outputs: Sequence[npt.NDArray[Any]],
+    atol: float,
+    rtol: float,
+    case_id: str,
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    sess_options = ort.SessionOptions()
+    sess_options.intra_op_num_threads = 1
+    sess_options.inter_op_num_threads = 1
+    sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+
+    try:
+        session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=sess_options,
+            providers=["CPUExecutionProvider"],
+        )
+        raw_outputs = cast(list[object], session.run(None, {input_name: input_arr}))
+    except Exception as exc:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=f"golden/suite.json:{case_id}",
+                message=f"ONNX Runtime inference failed for golden case {case_id!r}: {exc}",
+            )
+        )
+        return issues
+
+    if len(raw_outputs) != len(expected_outputs):
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=f"golden/suite.json:{case_id}",
+                message=(
+                    f"Golden case {case_id!r} output count mismatch: "
+                    f"expected {len(expected_outputs)}, got {len(raw_outputs)}"
+                ),
+            )
+        )
+        return issues
+
+    for idx, (actual_raw, expected) in enumerate(zip(raw_outputs, expected_outputs, strict=True)):
+        actual = np.asarray(actual_raw)
+        if actual.shape != expected.shape:
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:{case_id}.outputs[{idx}]",
+                    message=(
+                        f"Golden case {case_id!r} output[{idx}] shape mismatch: "
+                        f"expected {list(expected.shape)}, got {list(actual.shape)}"
+                    ),
+                )
+            )
+            continue
+        if actual.dtype != expected.dtype:
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:{case_id}.outputs[{idx}]",
+                    message=(
+                        f"Golden case {case_id!r} output[{idx}] dtype mismatch: "
+                        f"expected {expected.dtype.name!r}, got {actual.dtype.name!r}"
+                    ),
+                )
+            )
+            continue
+        if np.issubdtype(actual.dtype, np.floating) and not bool(np.isfinite(actual).all()):
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:{case_id}.outputs[{idx}]",
+                    message=f"Golden case {case_id!r} output[{idx}] contains NaN/Inf values",
+                )
+            )
+            continue
+
+        abs_diff = np.abs(actual.astype(np.float64) - expected.astype(np.float64))
+        bound = float(atol) + float(rtol) * np.abs(expected.astype(np.float64))
+        if not bool(np.all(abs_diff <= bound)):
+            max_diff = float(np.max(abs_diff))
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:{case_id}.outputs[{idx}]",
+                    message=(
+                        f"Golden case {case_id!r} output[{idx}] exceeded tolerance "
+                        f"(max_abs_diff={max_diff:.3e}, atol={atol}, rtol={rtol})"
+                    ),
+                )
+            )
+
+    return issues
+
+
+def _validate_golden_suite(
     package_root: Path,
     models_by_pair: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> tuple[int, list[ValidationIssue]]:
-    """Validate golden/suite.json structure and case references (T021 adds .npy & ORT checks)."""
-    suite_path = package_root / "golden" / "suite.json"
+    """Validate golden/suite.json, .npy reference tensors, and live ORT output tolerances."""
+    golden_root = (package_root / "golden").resolve()
+    suite_path = golden_root / "suite.json"
     issues: list[ValidationIssue] = []
 
     try:
@@ -199,7 +464,7 @@ def _validate_golden_suite_schema_only(
         ]
 
     cases = cast(list[Mapping[str, Any]], parsed["cases"])
-    tolerances = cast(Mapping[str, Any], parsed["tolerances"])
+    tolerances = cast(Mapping[str, Mapping[str, float]], parsed["tolerances"])
     seen_ids: set[str] = set()
     for idx, case in enumerate(cases):
         case_id = str(case["id"])
@@ -222,7 +487,10 @@ def _validate_golden_suite_schema_only(
                     message=f"No tolerance entry for precision {precision!r} in suite.json",
                 )
             )
-        if (role, precision) not in models_by_pair:
+            continue
+
+        model_entry = models_by_pair.get((role, precision))
+        if model_entry is None:
             issues.append(
                 ValidationIssue(
                     category="golden",
@@ -233,6 +501,94 @@ def _validate_golden_suite_schema_only(
                     ),
                 )
             )
+            continue
+
+        input_rel = str(case["input"])
+        input_path = _resolve_contained_path(golden_root, input_rel)
+        if input_path is None:
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:cases[{idx}].input",
+                    message=f"Golden input path escapes golden directory: {input_rel}",
+                )
+            )
+            continue
+
+        input_spec = cast(Mapping[str, Any], model_entry["input"])
+        input_arr, in_issues = _load_and_validate_npy(
+            npy_path=input_path,
+            expected_shape=cast(Sequence[int | None], input_spec["shape"]),
+            expected_dtype=str(input_spec["dtype"]),
+            issue_path=f"golden/{input_rel}",
+        )
+        issues.extend(in_issues)
+
+        expected_tensors_spec = cast(
+            list[Mapping[str, Any]],
+            cast(Mapping[str, Any], model_entry["output"])["tensors"],
+        )
+        output_rels = [str(o) for o in cast(list[object], case["outputs"])]
+        if len(output_rels) != len(expected_tensors_spec):
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path=f"golden/suite.json:cases[{idx}].outputs",
+                    message=(
+                        f"Golden case {case_id!r} output file count ({len(output_rels)}) "
+                        f"does not match manifest output count ({len(expected_tensors_spec)})"
+                    ),
+                )
+            )
+            continue
+
+        expected_arrays: list[npt.NDArray[Any]] = []
+        case_tensor_valid = input_arr is not None and not in_issues
+        for out_idx, (out_rel, out_spec) in enumerate(
+            zip(output_rels, expected_tensors_spec, strict=True)
+        ):
+            out_path = _resolve_contained_path(golden_root, out_rel)
+            if out_path is None:
+                issues.append(
+                    ValidationIssue(
+                        category="golden",
+                        path=f"golden/suite.json:cases[{idx}].outputs[{out_idx}]",
+                        message=f"Golden output path escapes golden directory: {out_rel}",
+                    )
+                )
+                case_tensor_valid = False
+                continue
+            out_arr, out_issues = _load_and_validate_npy(
+                npy_path=out_path,
+                expected_shape=cast(Sequence[int | None], out_spec["shape"]),
+                expected_dtype=str(out_spec["dtype"]),
+                issue_path=f"golden/{out_rel}",
+            )
+            issues.extend(out_issues)
+            if out_arr is None or out_issues:
+                case_tensor_valid = False
+            else:
+                expected_arrays.append(out_arr)
+
+        if not case_tensor_valid or input_arr is None:
+            continue
+
+        onnx_path = _resolve_contained_path(package_root, str(model_entry["file"]))
+        if onnx_path is None or not onnx_path.is_file():
+            continue
+
+        tol = tolerances[precision]
+        issues.extend(
+            _run_golden_case_ort(
+                onnx_path=onnx_path,
+                input_name=str(input_spec["tensor_name"]),
+                input_arr=input_arr,
+                expected_outputs=expected_arrays,
+                atol=float(tol["atol"]),
+                rtol=float(tol["rtol"]),
+                case_id=case_id,
+            )
+        )
 
     return len(cases), issues
 
@@ -430,7 +786,7 @@ def validate_package(
 
     golden_cases = 0
     if check_golden and (pkg_root / "golden" / "suite.json").is_file():
-        golden_cases, golden_issues = _validate_golden_suite_schema_only(pkg_root, seen_pairs)
+        golden_cases, golden_issues = _validate_golden_suite(pkg_root, seen_pairs)
         issues.extend(golden_issues)
 
     return ValidationReport(

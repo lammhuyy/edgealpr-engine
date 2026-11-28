@@ -16,13 +16,16 @@ from PIL import Image
 from edgealpr_export.errors import (
     AccuracyGateError,
     ExportError,
+    GoldenGenerationError,
     InputValidationError,
     ManifestValidationError,
+    PackageValidationError,
 )
 from edgealpr_export.evaluate.benchmark import benchmark_fp32_vs_int8
 from edgealpr_export.evaluate.runner import evaluate_model
 from edgealpr_export.export.checkpoints import load_checkpoint
 from edgealpr_export.export.exporter import export_fp32_onnx
+from edgealpr_export.golden.generator import generate_golden_package
 from edgealpr_export.manifest_fragment.builder import (
     build_draft_manifest_fragment,
     build_int8_manifest_fragment,
@@ -39,6 +42,7 @@ from edgealpr_export.manifest_fragment.validator import (
     validate_draft_manifest_fragment,
     validate_int8_manifest_fragment,
 )
+from edgealpr_export.package.assembler import assemble_package
 from edgealpr_export.parity.preprocess import preprocess_image
 from edgealpr_export.parity.verifier import verify_parity
 from edgealpr_export.quantize.datasets import load_and_validate_datasets
@@ -53,12 +57,15 @@ from edgealpr_export.report.generator import (
 from edgealpr_export.types import (
     DetectorOutputSpec,
     ExportRequest,
+    GoldenRequest,
     ModelEntry,
     ModelRole,
     OcrOutputSpec,
     OcrPostprocessSpec,
+    PackageRequest,
     QuantizeRequest,
 )
+from edgealpr_export.validate.validator import format_validation_report, validate_package
 
 app = typer.Typer(
     name="edgealpr-export",
@@ -599,6 +606,313 @@ def quantize_command(
             latency_runs=latency_runs,
         )
         _run_quantize(request)
+    except ExportError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+
+
+def build_package_request(
+    *,
+    name: str,
+    version: str,
+    out: Path,
+    detector_fp32: Path | None,
+    detector_fp32_fragment: Path | None,
+    detector_int8: Path | None,
+    detector_int8_fragment: Path | None,
+    detector_report: Path | None,
+    ocr_fp32: Path | None,
+    ocr_fp32_fragment: Path | None,
+    ocr_int8: Path | None,
+    ocr_int8_fragment: Path | None,
+    ocr_report: Path | None,
+    charset: Path | None,
+    source_git_hash: str | None,
+    schema: Path | None,
+    created_utc: str | None,
+) -> PackageRequest:
+    """Validate package CLI inputs and construct an immutable PackageRequest."""
+    if out.exists() and not out.is_dir():
+        raise InputValidationError(f"Output path exists and is not a directory: {out}")
+    if not _is_creatable_dir(out):
+        raise InputValidationError(f"Output directory is not writable: {out}")
+
+    for path_opt, label in (
+        (detector_fp32, "Detector FP32 ONNX"),
+        (detector_fp32_fragment, "Detector FP32 fragment"),
+        (detector_int8, "Detector INT8 ONNX"),
+        (detector_int8_fragment, "Detector INT8 fragment"),
+        (detector_report, "Detector accuracy report"),
+        (ocr_fp32, "OCR FP32 ONNX"),
+        (ocr_fp32_fragment, "OCR FP32 fragment"),
+        (ocr_int8, "OCR INT8 ONNX"),
+        (ocr_int8_fragment, "OCR INT8 fragment"),
+        (ocr_report, "OCR accuracy report"),
+        (charset, "OCR charset"),
+        (schema, "Manifest schema"),
+    ):
+        if path_opt is not None:
+            _validate_readable_file(path_opt, label)
+
+    try:
+        return PackageRequest(
+            package_name=name,
+            package_version=version,
+            out_dir=out,
+            detector_fp32=detector_fp32,
+            detector_fp32_fragment=detector_fp32_fragment,
+            detector_int8=detector_int8,
+            detector_int8_fragment=detector_int8_fragment,
+            detector_report=detector_report,
+            ocr_fp32=ocr_fp32,
+            ocr_fp32_fragment=ocr_fp32_fragment,
+            ocr_int8=ocr_int8,
+            ocr_int8_fragment=ocr_int8_fragment,
+            ocr_report=ocr_report,
+            charset_path=charset,
+            source_git_hash=source_git_hash.lower() if source_git_hash is not None else None,
+            schema_path=schema,
+            created_utc=created_utc,
+        )
+    except ValueError as exc:
+        raise InputValidationError(str(exc)) from exc
+
+
+@app.command("package")
+def package_command(
+    name: Annotated[
+        str,
+        typer.Option("--name", help="Package name (^[a-z0-9][a-z0-9._-]{0,63}$)."),
+    ],
+    version: Annotated[
+        str,
+        typer.Option("--version", help="Package semantic version (e.g., 1.0.0)."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Output directory for the assembled model package."),
+    ],
+    detector_fp32: Annotated[
+        Path | None,
+        typer.Option("--detector-fp32", help="Path to FP32 detector ONNX model."),
+    ] = None,
+    detector_fp32_fragment: Annotated[
+        Path | None,
+        typer.Option(
+            "--detector-fp32-fragment",
+            help="Path to detector FP32 manifest.fragment.json (defaults alongside ONNX).",
+        ),
+    ] = None,
+    detector_int8: Annotated[
+        Path | None,
+        typer.Option("--detector-int8", help="Path to INT8 detector ONNX model."),
+    ] = None,
+    detector_int8_fragment: Annotated[
+        Path | None,
+        typer.Option(
+            "--detector-int8-fragment",
+            help="Path to detector INT8 manifest.int8.fragment.json (defaults alongside ONNX).",
+        ),
+    ] = None,
+    detector_report: Annotated[
+        Path | None,
+        typer.Option("--detector-report", help="Path to detector accuracy-report.json."),
+    ] = None,
+    ocr_fp32: Annotated[
+        Path | None,
+        typer.Option("--ocr-fp32", help="Path to FP32 OCR ONNX model."),
+    ] = None,
+    ocr_fp32_fragment: Annotated[
+        Path | None,
+        typer.Option(
+            "--ocr-fp32-fragment",
+            help="Path to OCR FP32 manifest.fragment.json (defaults alongside ONNX).",
+        ),
+    ] = None,
+    ocr_int8: Annotated[
+        Path | None,
+        typer.Option("--ocr-int8", help="Path to INT8 OCR ONNX model."),
+    ] = None,
+    ocr_int8_fragment: Annotated[
+        Path | None,
+        typer.Option(
+            "--ocr-int8-fragment",
+            help="Path to OCR INT8 manifest.int8.fragment.json (defaults alongside ONNX).",
+        ),
+    ] = None,
+    ocr_report: Annotated[
+        Path | None,
+        typer.Option("--ocr-report", help="Path to OCR accuracy-report.json."),
+    ] = None,
+    charset: Annotated[
+        Path | None,
+        typer.Option("--charset", help="Optional override path for OCR charset.txt."),
+    ] = None,
+    source_git_hash: Annotated[
+        str | None,
+        typer.Option("--source-git-hash", help="Optional 7-40 hex git commit hash override."),
+    ] = None,
+    schema: Annotated[
+        Path | None,
+        typer.Option("--schema", help="Optional path to Contract A manifest.schema.json."),
+    ] = None,
+    created_utc: Annotated[
+        str | None,
+        typer.Option(
+            "--created-utc", help="Optional UTC timestamp override (YYYY-MM-DDTHH:MM:SSZ)."
+        ),
+    ] = None,
+) -> None:
+    """Assemble and validate a Contract A 0.1.0 model package before emission."""
+    try:
+        request = build_package_request(
+            name=name,
+            version=version,
+            out=out,
+            detector_fp32=detector_fp32,
+            detector_fp32_fragment=detector_fp32_fragment,
+            detector_int8=detector_int8,
+            detector_int8_fragment=detector_int8_fragment,
+            detector_report=detector_report,
+            ocr_fp32=ocr_fp32,
+            ocr_fp32_fragment=ocr_fp32_fragment,
+            ocr_int8=ocr_int8,
+            ocr_int8_fragment=ocr_int8_fragment,
+            ocr_report=ocr_report,
+            charset=charset,
+            source_git_hash=source_git_hash,
+            schema=schema,
+            created_utc=created_utc,
+        )
+        manifest, validation_report = assemble_package(request)
+        if not validation_report.valid:
+            raise PackageValidationError(format_validation_report(validation_report))
+        typer.echo(
+            f"Packaged {manifest.package_name}@{manifest.package_version} to {request.out_dir} "
+            f"(models={len(manifest.models)}, git={manifest.source_git_hash[:12]})"
+        )
+    except ExportError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+
+
+@app.command("validate")
+def validate_command(
+    package_dir: Annotated[
+        Path,
+        typer.Argument(help="Path to model package directory to validate."),
+    ],
+    schema: Annotated[
+        Path | None,
+        typer.Option("--schema", help="Optional path to Contract A manifest.schema.json."),
+    ] = None,
+    golden: Annotated[
+        bool,
+        typer.Option(
+            "--golden/--no-golden",
+            help="Validate golden/suite.json and .npy outputs when present.",
+        ),
+    ] = True,
+) -> None:
+    """Validate an existing Contract A 0.1.0 model package directory."""
+    try:
+        report = validate_package(package_dir, schema_path=schema, check_golden=golden)
+        if not report.valid:
+            for issue in report.issues:
+                typer.echo(f"ERROR: {issue.format_line()}", err=True)
+            raise typer.Exit(code=PackageValidationError.exit_code)
+        typer.echo(format_validation_report(report))
+    except ExportError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+
+
+def build_golden_request(
+    *,
+    out: Path,
+    name: str,
+    version: str,
+    source_git_hash: str | None,
+    include_int8: bool,
+    schema: Path | None,
+    created_utc: str | None,
+) -> GoldenRequest:
+    """Validate golden CLI inputs and construct an immutable GoldenRequest."""
+    if out.exists() and not out.is_dir():
+        raise InputValidationError(f"Output path exists and is not a directory: {out}")
+    if not _is_creatable_dir(out):
+        raise InputValidationError(f"Output directory is not writable: {out}")
+    if schema is not None:
+        _validate_readable_file(schema, "Manifest schema")
+
+    try:
+        return GoldenRequest(
+            out_dir=out,
+            package_name=name,
+            package_version=version,
+            source_git_hash=source_git_hash.lower() if source_git_hash is not None else None,
+            include_int8=include_int8,
+            schema_path=schema,
+            created_utc=created_utc,
+        )
+    except ValueError as exc:
+        raise InputValidationError(str(exc)) from exc
+
+
+@app.command("golden")
+def golden_command(
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Output directory for the self-contained golden test package."),
+    ],
+    name: Annotated[
+        str,
+        typer.Option("--name", help="Golden package name."),
+    ] = "edgealpr-golden-fixture",
+    version: Annotated[
+        str,
+        typer.Option("--version", help="Golden package semantic version."),
+    ] = "0.1.0",
+    source_git_hash: Annotated[
+        str | None,
+        typer.Option("--source-git-hash", help="Optional 7-40 hex git commit hash override."),
+    ] = None,
+    include_int8: Annotated[
+        bool,
+        typer.Option(
+            "--include-int8/--no-include-int8",
+            help="Include QDQ INT8 toy models and golden cases.",
+        ),
+    ] = True,
+    schema: Annotated[
+        Path | None,
+        typer.Option("--schema", help="Optional path to Contract A manifest.schema.json."),
+    ] = None,
+    created_utc: Annotated[
+        str | None,
+        typer.Option(
+            "--created-utc", help="Optional UTC timestamp override (YYYY-MM-DDTHH:MM:SSZ)."
+        ),
+    ] = None,
+) -> None:
+    """Generate a self-contained golden test package with toy ONNX models and .npy tensors."""
+    try:
+        request = build_golden_request(
+            out=out,
+            name=name,
+            version=version,
+            source_git_hash=source_git_hash,
+            include_int8=include_int8,
+            schema=schema,
+            created_utc=created_utc,
+        )
+        manifest, suite, report = generate_golden_package(request)
+        if not report.valid:
+            raise GoldenGenerationError(format_validation_report(report))
+        typer.echo(
+            f"Generated golden package {manifest.package_name}@{manifest.package_version} "
+            f"to {request.out_dir} (models={len(manifest.models)}, cases={len(suite.cases)})"
+        )
     except ExportError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=exc.exit_code) from exc
