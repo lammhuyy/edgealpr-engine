@@ -72,7 +72,7 @@ toolkit/specs/001-onnx-export/
 
 ```text
 toolkit/
-├── pyproject.toml                               # Pinned Python 3.11+ deps, edgealpr-export script, ruff/mypy/pytest config
+├── pyproject.toml                               # Pinned Python 3.11+ deps, edgealpr-export script, package-data for manifest_fragment/schemas/*.json, ruff/mypy/pytest config
 ├── src/
 │   └── edgealpr_export/
 │       ├── __init__.py                          # Package version and public metadata
@@ -93,11 +93,13 @@ toolkit/
 │           ├── __init__.py
 │           ├── provenance.py                    # SHA-256 hashing, git hash/dirty detection (safe outside git), pinned library versions
 │           ├── builder.py                       # Builds Contract A `0.1.0` `modelEntry` + `manifest.fragment.json` + OCR `charset.txt`
-│           └── validator.py                     # Validates `model` against `contracts/model-package/manifest.schema.json#/$defs/modelEntry` & fragment schema
+│           ├── validator.py                     # Loads bundled schemas via `importlib.resources` for CWD-independent validation (including outside git repos) against Contract A `0.1.0` `#/$defs/modelEntry` & fragment schema
+│           └── schemas/                         # Packaged JSON schemas (draft-manifest-fragment.schema.json & Contract A 0.1.0 manifest.schema.json)
 └── tests/
     ├── conftest.py                              # Deterministic synthetic YOLOX-Tiny & LPRNet checkpoint fixtures
     ├── unit/
     │   ├── test_checkpoints.py                  # Missing/empty/corrupt/unsupported/role-mismatch/missing-spec error handling
+    │   ├── test_exporter.py                     # YOLOX-Tiny NMS-free and LPRNet CTC FP32 ONNX export + `onnx.checker` tests
     │   ├── test_preprocess.py                   # Letterbox, stretch, RGB/BGR, scale & mean/std Contract A normalization math
     │   ├── test_provenance.py                   # SHA-256, library versions, git clean/dirty/outside-repo handling
     │   └── test_parity_verifier.py              # Passing parity, tolerance failure, NaN/Inf rejection, zero-detection tensor handling
