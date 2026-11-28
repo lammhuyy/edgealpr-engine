@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edgealpr-export"
+version = "0.1.0"
+description = "Deterministic FP32 ONNX export and verification toolkit for EdgeALPR."
+readme = "specs/001-onnx-export/quickstart.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "torch==2.7.1",
+  "onnx==1.18.0",
+  "onnxruntime==1.22.0",
+  "numpy==2.2.6",
+  "typer==0.16.0",
+  "pillow==11.2.1",
+  "jsonschema==4.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==8.4.0",
+  "ruff==0.12.0",
+  "mypy==1.15.0",
+  "types-jsonschema==4.23.0.20241208",
+]
+
+[project.scripts]
+edgealpr-export = "edgealpr_export.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"edgealpr_export" = ["py.typed"]
+"edgealpr_export.manifest_fragment.schemas" = ["*.json"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
+explicit_package_bases = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["onnx", "onnx.*", "onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

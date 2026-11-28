@@ -1,0 +1,1 @@
+"""EdgeALPR export test suite."""
