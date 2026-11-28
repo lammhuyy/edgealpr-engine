@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 
+from edgealpr_export.errors import GoldenGenerationError
 from edgealpr_export.golden.generator import generate_golden_package
 from edgealpr_export.manifest_fragment.provenance import compute_sha256
 from edgealpr_export.package.assembler import serialize_package_manifest_deterministic
@@ -180,3 +182,45 @@ def test_golden_generation_deterministic_across_runs_and_pythonhashseed(tmp_path
         "golden/ocr_int8_case0_out0.npy",
     ):
         assert compute_sha256(out_a / rel) == compute_sha256(out_c / rel), f"mismatch on {rel}"
+
+
+def test_golden_rejects_preexisting_engine_in_out_and_malformed_npy_descr(tmp_path: Path) -> None:
+    """Pre-existing .plan in --out fails generation; malformed .npy descr fails cleanly."""
+    import struct
+
+    dirty_out = tmp_path / "dirty_golden_out"
+    dirty_out.mkdir()
+    (dirty_out / "stale.plan").write_bytes(b"trt")
+    with pytest.raises(GoldenGenerationError, match="Forbidden TensorRT engine artifact"):
+        generate_golden_package(
+            GoldenRequest(
+                out_dir=dirty_out,
+                source_git_hash="a1b2c3d",
+                include_int8=False,
+                created_utc="2026-11-28T12:00:00Z",
+            )
+        )
+    assert not (dirty_out / "manifest.json").exists()
+
+    valid_out = tmp_path / "valid_for_descr"
+    generate_golden_package(
+        GoldenRequest(
+            out_dir=valid_out,
+            source_git_hash="a1b2c3d",
+            include_int8=False,
+            created_utc="2026-11-28T12:00:00Z",
+        )
+    )
+    bad_npy = valid_out / "golden" / "detector_fp32_case0_out0.npy"
+    header_dict = b"{'descr': 'not_a_dtype', 'fortran_order': False, 'shape': (1, 5, 16), }\n"
+    pad_len = (-((10 + len(header_dict)) % 64)) % 64
+    padded_header = header_dict[:-1] + (b" " * pad_len) + b"\n"
+    bad_npy.write_bytes(
+        b"\x93NUMPY\x01\x00" + struct.pack("<H", len(padded_header)) + padded_header
+    )
+    report = validate_package(valid_out, check_golden=True)
+    assert report.valid is False
+    assert any(
+        i.category == "golden" and "Invalid .npy dtype descriptor" in i.message
+        for i in report.issues
+    )

@@ -264,3 +264,60 @@ def test_validate_charset_defects_path_escape_and_forbidden_engine_files(
     assert r_eng.valid is False
     eng_issues = [i for i in r_eng.issues if i.category == "forbidden_file"]
     assert len(eng_issues) == 2
+
+
+def test_validate_rejects_manifest_and_golden_symlink_escapes(
+    tmp_path: Path,
+    valid_full_package: Path,
+) -> None:
+    """Symlink escapes on manifest.json, golden/, and golden/suite.json fail validation."""
+    from edgealpr_export.golden.generator import generate_golden_package
+    from edgealpr_export.types import GoldenRequest
+
+    # 1. manifest.json symlink escape
+    outside_manifest = tmp_path / "outside_manifest.json"
+    shutil.copy2(valid_full_package / "manifest.json", outside_manifest)
+    pkg_manifest_sym = _copy_pkg(valid_full_package, tmp_path / "manifest_symlink_escape")
+    (pkg_manifest_sym / "manifest.json").unlink()
+    (pkg_manifest_sym / "manifest.json").symlink_to(outside_manifest)
+    r_manifest = validate_package(pkg_manifest_sym)
+    assert r_manifest.valid is False
+    assert any(
+        i.category == "semantic" and "escapes package directory" in i.message
+        for i in r_manifest.issues
+    )
+
+    # Generate valid golden fixture to reuse for golden symlink tests
+    golden_base = tmp_path / "golden_base"
+    generate_golden_package(
+        GoldenRequest(
+            out_dir=golden_base,
+            source_git_hash="a1b2c3d",
+            include_int8=False,
+            created_utc="2026-11-28T12:00:00Z",
+        )
+    )
+
+    # 2. golden/ directory symlink escape
+    outside_golden_dir = tmp_path / "outside_golden"
+    shutil.copytree(golden_base / "golden", outside_golden_dir)
+    pkg_golden_dir_sym = _copy_pkg(golden_base, tmp_path / "golden_dir_symlink_escape")
+    shutil.rmtree(pkg_golden_dir_sym / "golden")
+    (pkg_golden_dir_sym / "golden").symlink_to(outside_golden_dir)
+    r_gdir = validate_package(pkg_golden_dir_sym, check_golden=True)
+    assert r_gdir.valid is False
+    assert any(
+        i.category == "golden" and "escapes package directory" in i.message for i in r_gdir.issues
+    )
+
+    # 3. golden/suite.json symlink escape
+    outside_suite = tmp_path / "outside_suite.json"
+    shutil.copy2(golden_base / "golden" / "suite.json", outside_suite)
+    pkg_suite_sym = _copy_pkg(golden_base, tmp_path / "golden_suite_symlink_escape")
+    (pkg_suite_sym / "golden" / "suite.json").unlink()
+    (pkg_suite_sym / "golden" / "suite.json").symlink_to(outside_suite)
+    r_gsuite = validate_package(pkg_suite_sym, check_golden=True)
+    assert r_gsuite.valid is False
+    assert any(
+        i.category == "golden" and "escapes package directory" in i.message for i in r_gsuite.issues
+    )

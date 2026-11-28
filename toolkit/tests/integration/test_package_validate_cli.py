@@ -531,3 +531,57 @@ def test_package_cli_gate_fail_bad_metadata_missing_git_and_no_forbidden_artifac
     assert res_ok.exit_code == 0, res_ok.output
     for pattern in ("*.engine", "*.plan", "*.sig", "*.asc"):
         assert list(ok_pkg.rglob(pattern)) == []
+
+
+def test_package_cli_explicit_charset_override_without_sibling_charset(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    quantized_detector_dir: Path,
+    exported_ocr_dir: Path,
+    quantized_ocr_dir: Path,
+) -> None:
+    """`edgealpr-export package --charset` succeeds even when sibling charset.txt is absent."""
+    import shutil
+
+    runner = CliRunner()
+    ocr_no_charset = tmp_path / "ocr_no_charset"
+    shutil.copytree(exported_ocr_dir, ocr_no_charset)
+    (ocr_no_charset / "charset.txt").unlink()
+
+    orig_tokens = (exported_ocr_dir / "charset.txt").read_text(encoding="utf-8").splitlines()
+    custom_charset = tmp_path / "external" / "custom_charset.txt"
+    custom_charset.parent.mkdir(parents=True, exist_ok=True)
+    custom_charset.write_text("\n".join([*orig_tokens[:-1], "?"]) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "pkg_cli_charset_override"
+    res = runner.invoke(
+        app,
+        [
+            "package",
+            "--name",
+            "edgealpr-cli-charset",
+            "--version",
+            "1.0.0",
+            "--detector-fp32",
+            str(exported_detector_dir / "detector.onnx"),
+            "--detector-report",
+            str(quantized_detector_dir / "accuracy-report.json"),
+            "--ocr-fp32",
+            str(ocr_no_charset / "ocr.onnx"),
+            "--ocr-report",
+            str(quantized_ocr_dir / "accuracy-report.json"),
+            "--charset",
+            str(custom_charset),
+            "--source-git-hash",
+            GIT_HASH,
+            "--created-utc",
+            "2026-11-28T12:00:00Z",
+            "--out",
+            str(out_dir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out_dir / "charset.txt").read_bytes() == custom_charset.read_bytes()
+
+    val_res = runner.invoke(app, ["validate", str(out_dir)])
+    assert val_res.exit_code == 0, val_res.output

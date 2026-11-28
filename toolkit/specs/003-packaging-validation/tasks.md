@@ -148,9 +148,9 @@ description: "Actionable, dependency-ordered task list for 003-packaging-validat
 
 **Purpose**: Final schema synchronization verification, full code quality gates, and end-to-end validation against `specs/003-packaging-validation/quickstart.md`.
 
-- [ ] T032 [P] Add schema synchronization contract tests in `tests/contract/test_package_contract.py` asserting byte-for-byte identity between bundled `src/edgealpr_export/manifest_fragment/schemas/manifest.schema.json` and `../contracts/model-package/manifest.schema.json`, and between bundled `golden-suite.schema.json` and `specs/003-packaging-validation/contracts/golden-suite.schema.json`
-- [ ] T033 Run all Constitution Verification & Quality Gates in `toolkit/`: `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/mypy --strict src`, and `.venv/bin/pytest`
-- [ ] T034 Execute the end-to-end validation scenarios in `specs/003-packaging-validation/quickstart.md` (package, validate, corrupted hash, removed required field, forbidden `.engine`, golden fixture, standalone `validate_manifest.py --verify-files`, and double-run determinism)
+- [X] T032 [P] Add schema synchronization contract tests in `tests/contract/test_package_contract.py` asserting byte-for-byte identity between bundled `src/edgealpr_export/manifest_fragment/schemas/manifest.schema.json` and `../contracts/model-package/manifest.schema.json`, and between bundled `golden-suite.schema.json` and `specs/003-packaging-validation/contracts/golden-suite.schema.json`
+- [X] T033 Run all Constitution Verification & Quality Gates in `toolkit/`: `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/mypy --strict src`, and `.venv/bin/pytest`
+- [X] T034 Execute the end-to-end validation scenarios in `specs/003-packaging-validation/quickstart.md` (package, validate, corrupted hash, removed required field, forbidden `.engine`, golden fixture, standalone `validate_manifest.py --verify-files`, and double-run determinism)
 
 ---
 
@@ -227,3 +227,24 @@ Task: "T018 [P] [US2] Add Contract A parity tests in tests/contract/test_package
 - `[US#]` labels map each task directly to User Stories 1–5 in `specs/003-packaging-validation/spec.md`.
 - Reuse Feature 001/002 `types.py`, `errors.py`, `provenance.py`, and `manifest_fragment/` parsers/validators directly—do not duplicate schemas or fragment loading logic.
 - Always resolve `../contracts/model-package/manifest.schema.json` first in monorepo runs, falling back to the byte-identical bundled schema in `manifest_fragment/schemas/manifest.schema.json`.
+
+---
+
+## Phase 9: Convergence
+
+- [X] T035 Enforce package-root symlink containment checks (`resolve().is_relative_to(pkg_root)`) on `manifest.json`, `golden/`, and `golden/suite.json` before reading in `src/edgealpr_export/validate/validator.py` and add unit tests in `tests/unit/test_package_validator.py` per FR-012 (partial)
+- [X] T036 Cross-check `fp32_metrics` and `int8_metrics` equality between `manifest.int8.fragment.json` and `accuracy-report.json` in `src/edgealpr_export/package/inputs.py` and add mismatch unit tests in `tests/unit/test_package_assembler.py` per plan: research.md §2 (partial)
+- [X] T037 Reject pre-existing forbidden `.engine` and `.plan` files in `--out` before committing in `src/edgealpr_export/package/assembler.py` and `src/edgealpr_export/golden/generator.py` and add unit tests in `tests/unit/test_package_assembler.py` and `tests/unit/test_golden_generator.py` per US5/AC4 (partial)
+- [X] T038 Catch `TypeError`/`ValueError` from `np.dtype(descr)` in `_load_and_validate_npy` in `src/edgealpr_export/validate/validator.py` to report a structured `golden` `ValidationIssue` and add a malformed-descr unit test in `tests/unit/test_golden_generator.py` per FR-021 (partial)
+
+---
+
+## Phase 10: Convergence
+
+- [X] T039 Support explicit `--charset` override when sibling `charset.txt` is absent or invalid alongside OCR fragments in `src/edgealpr_export/manifest_fragment/builder.py` and `src/edgealpr_export/package/inputs.py`, and add unit/CLI tests in `tests/unit/test_package_assembler.py` and `tests/integration/test_package_validate_cli.py` per FR-007 (partial)
+
+---
+
+## Phase 11: Convergence
+
+- [X] T040 Enforce `gate.role == model.role`, `gate.passed is True`, and `releasable is True` on `LoadedInt8Fragment` and `load_int8_fragment` in `src/edgealpr_export/manifest_fragment/builder.py`, and add unit tests in `tests/unit/test_package_assembler.py` per FR-006 (partial)

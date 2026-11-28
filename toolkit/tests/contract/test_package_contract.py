@@ -182,3 +182,18 @@ def test_golden_package_conforms_to_contract_and_suite_schema(tmp_path: Path) ->
         )
         == []
     )
+
+
+def test_bundled_package_and_golden_schemas_are_byte_identical_to_canonical() -> None:
+    """Bundled manifest and golden-suite schemas stay byte-identical to canonical contracts."""
+    bundled_dir = TOOLKIT_ROOT / "src" / "edgealpr_export" / "manifest_fragment" / "schemas"
+    assert (bundled_dir / "manifest.schema.json").read_bytes() == (
+        CONTRACT_DIR / "manifest.schema.json"
+    ).read_bytes()
+    assert (bundled_dir / "golden-suite.schema.json").read_bytes() == (
+        TOOLKIT_ROOT
+        / "specs"
+        / "003-packaging-validation"
+        / "contracts"
+        / "golden-suite.schema.json"
+    ).read_bytes()

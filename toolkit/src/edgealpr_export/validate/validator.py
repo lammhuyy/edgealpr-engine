@@ -44,7 +44,7 @@ def _resolve_contained_path(package_root: Path, rel_path: str) -> Path | None:
     return resolved
 
 
-def _scan_forbidden_engine_files(package_dir: Path) -> list[ValidationIssue]:
+def scan_forbidden_engine_files(package_dir: Path) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     seen: set[Path] = set()
     for pattern in _FORBIDDEN_ENGINE_GLOBS:
@@ -252,7 +252,17 @@ def _load_and_validate_npy(
             )
         )
 
-    parsed_dtype = np.dtype(descr)
+    try:
+        parsed_dtype = np.dtype(descr)
+    except (TypeError, ValueError) as exc:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path=issue_path,
+                message=f"Invalid .npy dtype descriptor {descr!r} in {npy_path.name}: {exc}",
+            )
+        )
+        return None, issues
     if parsed_dtype.hasobject:
         issues.append(
             ValidationIssue(
@@ -424,9 +434,40 @@ def _validate_golden_suite(
     models_by_pair: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> tuple[int, list[ValidationIssue]]:
     """Validate golden/suite.json, .npy reference tensors, and live ORT output tolerances."""
-    golden_root = (package_root / "golden").resolve()
-    suite_path = golden_root / "suite.json"
     issues: list[ValidationIssue] = []
+    golden_root = _resolve_contained_path(package_root, "golden")
+    if golden_root is None:
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path="golden",
+                message="golden directory escapes package directory via symlink",
+            )
+        )
+        return 0, issues
+
+    suite_path = _resolve_contained_path(package_root, "golden/suite.json")
+    if suite_path is None or not suite_path.is_relative_to(golden_root):
+        issues.append(
+            ValidationIssue(
+                category="golden",
+                path="golden/suite.json",
+                message="golden/suite.json escapes package directory via symlink",
+            )
+        )
+        return 0, issues
+
+    if not suite_path.is_file():
+        raw_suite = package_root / "golden" / "suite.json"
+        if raw_suite.exists() or raw_suite.is_symlink():
+            issues.append(
+                ValidationIssue(
+                    category="golden",
+                    path="golden/suite.json",
+                    message="golden/suite.json is not a readable regular file",
+                )
+            )
+        return 0, issues
 
     try:
         raw_text = suite_path.read_text(encoding="utf-8")
@@ -611,9 +652,23 @@ def validate_package(
     pkg_root = package_dir.resolve()
     issues: list[ValidationIssue] = []
 
-    issues.extend(_scan_forbidden_engine_files(pkg_root))
+    issues.extend(scan_forbidden_engine_files(pkg_root))
 
-    manifest_path = pkg_root / "manifest.json"
+    manifest_path = _resolve_contained_path(pkg_root, "manifest.json")
+    if manifest_path is None:
+        issues.append(
+            ValidationIssue(
+                category="semantic",
+                path="manifest.json",
+                message="manifest.json escapes package directory via symlink",
+            )
+        )
+        return ValidationReport(
+            package_dir=package_dir,
+            valid=False,
+            issues=tuple(issues),
+        )
+
     if not manifest_path.is_file():
         issues.append(
             ValidationIssue(
@@ -785,9 +840,12 @@ def validate_package(
             )
 
     golden_cases = 0
-    if check_golden and (pkg_root / "golden" / "suite.json").is_file():
-        golden_cases, golden_issues = _validate_golden_suite(pkg_root, seen_pairs)
-        issues.extend(golden_issues)
+    if check_golden:
+        raw_golden_dir = pkg_root / "golden"
+        raw_suite_path = raw_golden_dir / "suite.json"
+        if raw_golden_dir.is_symlink() or raw_suite_path.is_symlink() or raw_suite_path.exists():
+            golden_cases, golden_issues = _validate_golden_suite(pkg_root, seen_pairs)
+            issues.extend(golden_issues)
 
     return ValidationReport(
         package_dir=package_dir,

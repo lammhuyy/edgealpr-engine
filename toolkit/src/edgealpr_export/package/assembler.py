@@ -13,7 +13,11 @@ from pathlib import Path
 from edgealpr_export.errors import InputValidationError, PackageValidationError
 from edgealpr_export.package.inputs import load_package_inputs
 from edgealpr_export.types import ModelEntry, PackageManifest, PackageRequest, ValidationReport
-from edgealpr_export.validate.validator import format_validation_report, validate_package
+from edgealpr_export.validate.validator import (
+    format_validation_report,
+    scan_forbidden_engine_files,
+    validate_package,
+)
 
 
 def serialize_package_manifest(manifest: PackageManifest) -> str:
@@ -76,6 +80,11 @@ def assemble_package(
     repo_dir: Path | None = None,
 ) -> tuple[PackageManifest, ValidationReport]:
     """Assemble, validate in isolated staging, and atomically commit a model package."""
+    if request.out_dir.exists() and request.out_dir.is_dir():
+        forbidden = scan_forbidden_engine_files(request.out_dir.resolve())
+        if forbidden:
+            raise PackageValidationError("\n".join(issue.format_line() for issue in forbidden))
+
     resolved = load_package_inputs(request, repo_dir=repo_dir)
     created_utc = (
         request.created_utc

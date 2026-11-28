@@ -72,6 +72,7 @@ def _resolve_role_artifacts(
     int8_model: Path | None,
     int8_fragment: Path | None,
     report_path: Path | None,
+    load_charset: bool = True,
 ) -> tuple[
     LoadedFp32Fragment | None,
     LoadedInt8Fragment | None,
@@ -126,7 +127,11 @@ def _resolve_role_artifacts(
     loaded_fp32: LoadedFp32Fragment | None = None
     if fp32_model is not None:
         assert resolved_fp32_frag is not None
-        loaded_fp32 = load_fp32_fragment(fp32_model, resolved_fp32_frag)
+        loaded_fp32 = load_fp32_fragment(
+            fp32_model,
+            resolved_fp32_frag,
+            load_charset=load_charset,
+        )
         if loaded_fp32.model.role != role:
             raise PackageValidationError(
                 f"{role} FP32 fragment {resolved_fp32_frag} declares mismatched role "
@@ -148,7 +153,11 @@ def _resolve_role_artifacts(
                 f"max={report.gate.max_allowed_drop:.4f})."
             )
         assert resolved_int8_frag is not None
-        loaded_int8 = load_int8_fragment(int8_model, resolved_int8_frag)
+        loaded_int8 = load_int8_fragment(
+            int8_model,
+            resolved_int8_frag,
+            load_charset=load_charset,
+        )
         if loaded_int8.model.role != role:
             raise PackageValidationError(
                 f"{role} INT8 fragment {resolved_int8_frag} declares mismatched role "
@@ -173,6 +182,18 @@ def _resolve_role_artifacts(
             raise PackageValidationError(
                 f"{role} INT8 eval_dataset_hash mismatch between fragment "
                 f"({loaded_int8.eval_dataset_hash}) and report ({report.eval_dataset_hash})."
+            )
+        if loaded_int8.fp32_metrics != report.fp32_metrics:
+            raise PackageValidationError(
+                f"{role} INT8 fp32_metrics mismatch between fragment "
+                f"({loaded_int8.fp32_metrics.to_dict()}) and report "
+                f"({report.fp32_metrics.to_dict()})."
+            )
+        if loaded_int8.int8_metrics != report.int8_metrics:
+            raise PackageValidationError(
+                f"{role} INT8 int8_metrics mismatch between fragment "
+                f"({loaded_int8.int8_metrics.to_dict()}) and report "
+                f"({report.int8_metrics.to_dict()})."
             )
         if loaded_fp32 is not None and loaded_int8.fp32_model_sha256 != loaded_fp32.model.sha256:
             raise PackageValidationError(
@@ -299,6 +320,7 @@ def load_package_inputs(
         int8_model=request.ocr_int8,
         int8_fragment=request.ocr_int8_fragment,
         report_path=request.ocr_report,
+        load_charset=request.charset_path is None,
     )
 
     charset_rel_path, charset_source_path = _resolve_ocr_charset(

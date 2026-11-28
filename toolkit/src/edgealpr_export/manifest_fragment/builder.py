@@ -90,6 +90,19 @@ class LoadedInt8Fragment:
     charset: tuple[str, ...] | None = None
     charset_path: Path | None = None
 
+    def __post_init__(self) -> None:
+        if self.model.precision != "int8":
+            raise ValueError("LoadedInt8Fragment.model must have precision='int8'")
+        if self.gate.role != self.model.role:
+            raise ValueError(
+                f"LoadedInt8Fragment.gate.role ({self.gate.role!r}) "
+                f"must match model.role ({self.model.role!r})"
+            )
+        if not self.gate.passed:
+            raise ValueError("LoadedInt8Fragment.gate.passed must be True")
+        if self.releasable is not True:
+            raise ValueError("LoadedInt8Fragment.releasable must be True")
+
 
 def _parse_normalization(raw: Mapping[str, Any]) -> NormalizationSpec:
     if "scale" in raw:
@@ -177,6 +190,7 @@ def _parse_role_specs(
     output_dict: Mapping[str, Any],
     post_dict: Mapping[str, Any],
     fragment_dir: Path,
+    load_charset: bool = True,
 ) -> tuple[
     DetectorOutputSpec | OcrOutputSpec,
     DetectorPostprocessSpec | OcrPostprocessSpec,
@@ -212,6 +226,8 @@ def _parse_role_specs(
         blank_token_index=int(post_dict["blank_token_index"]),
         decoding=cast(Any, post_dict["decoding"]),
     )
+    if not load_charset:
+        return output_spec, ocr_post, None, None
     charset, charset_path = _load_and_validate_ocr_charset(
         fragment_dir,
         ocr_post,
@@ -236,7 +252,12 @@ def _read_json_mapping(path: Path, *, label: str) -> dict[str, Any]:
     return cast(dict[str, Any], parsed_raw)
 
 
-def load_fp32_fragment(model_path: Path, fragment_path: Path) -> LoadedFp32Fragment:
+def load_fp32_fragment(
+    model_path: Path,
+    fragment_path: Path,
+    *,
+    load_charset: bool = True,
+) -> LoadedFp32Fragment:
     """Load and validate Feature 001 manifest.fragment.json alongside an FP32 ONNX model."""
     parsed_raw = _read_json_mapping(fragment_path, label="manifest fragment")
 
@@ -264,6 +285,7 @@ def load_fp32_fragment(model_path: Path, fragment_path: Path) -> LoadedFp32Fragm
         output_dict=cast(Mapping[str, Any], model_dict["output"]),
         post_dict=cast(Mapping[str, Any], model_dict["postprocess"]),
         fragment_dir=fragment_path.parent,
+        load_charset=load_charset,
     )
 
     try:
@@ -314,7 +336,12 @@ def _parse_gate_result(raw: Mapping[str, Any]) -> AccuracyGateResult:
     )
 
 
-def load_int8_fragment(model_path: Path, fragment_path: Path) -> LoadedInt8Fragment:
+def load_int8_fragment(
+    model_path: Path,
+    fragment_path: Path,
+    *,
+    load_charset: bool = True,
+) -> LoadedInt8Fragment:
     """Load and validate Feature 002 manifest.int8.fragment.json alongside an INT8 ONNX model."""
     parsed_raw = _read_json_mapping(fragment_path, label="INT8 manifest fragment")
 
@@ -342,6 +369,7 @@ def load_int8_fragment(model_path: Path, fragment_path: Path) -> LoadedInt8Fragm
         output_dict=cast(Mapping[str, Any], model_dict["output"]),
         post_dict=cast(Mapping[str, Any], model_dict["postprocess"]),
         fragment_dir=fragment_path.parent,
+        load_charset=load_charset,
     )
 
     try:
@@ -359,24 +387,23 @@ def load_int8_fragment(model_path: Path, fragment_path: Path) -> LoadedInt8Fragm
         fp32_metrics = _parse_role_metrics(role, cast(Mapping[str, Any], metrics_dict["fp32"]))
         int8_metrics = _parse_role_metrics(role, cast(Mapping[str, Any], metrics_dict["int8"]))
         gate = _parse_gate_result(cast(Mapping[str, Any], parsed_raw["gate"]))
+        prov_dict = cast(Mapping[str, Any], parsed_raw["provenance"])
+        return LoadedInt8Fragment(
+            fragment_path=fragment_path,
+            model_path=model_path,
+            model=model_entry,
+            source_git_hash=cast(str | None, parsed_raw["source_git_hash"]),
+            eval_dataset_hash=str(parsed_raw["eval_dataset_hash"]),
+            fp32_metrics=fp32_metrics,
+            int8_metrics=int8_metrics,
+            gate=gate,
+            releasable=bool(parsed_raw["releasable"]),
+            fp32_model_sha256=str(prov_dict["fp32_model_sha256"]),
+            charset=charset,
+            charset_path=charset_path,
+        )
     except ValueError as exc:
         raise ManifestValidationError(f"Invalid INT8 manifest fragment: {exc}") from exc
-
-    prov_dict = cast(Mapping[str, Any], parsed_raw["provenance"])
-    return LoadedInt8Fragment(
-        fragment_path=fragment_path,
-        model_path=model_path,
-        model=model_entry,
-        source_git_hash=cast(str | None, parsed_raw["source_git_hash"]),
-        eval_dataset_hash=str(parsed_raw["eval_dataset_hash"]),
-        fp32_metrics=fp32_metrics,
-        int8_metrics=int8_metrics,
-        gate=gate,
-        releasable=bool(parsed_raw["releasable"]),
-        fp32_model_sha256=str(prov_dict["fp32_model_sha256"]),
-        charset=charset,
-        charset_path=charset_path,
-    )
 
 
 def _parse_latency_stats(raw: Mapping[str, Any]) -> LatencyStats:

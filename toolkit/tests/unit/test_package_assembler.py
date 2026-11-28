@@ -12,15 +12,17 @@ import pytest
 from edgealpr_export.errors import (
     AccuracyGateError,
     InputValidationError,
+    ManifestValidationError,
     PackageValidationError,
 )
+from edgealpr_export.manifest_fragment.builder import LoadedInt8Fragment, load_int8_fragment
 from edgealpr_export.manifest_fragment.provenance import compute_sha256
 from edgealpr_export.package.assembler import (
     assemble_package,
     serialize_package_manifest_deterministic,
 )
 from edgealpr_export.package.inputs import derive_eval_dataset_hash
-from edgealpr_export.types import PackageRequest
+from edgealpr_export.types import AccuracyGateResult, PackageRequest
 
 GIT_HASH = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
@@ -379,3 +381,249 @@ def test_package_rejects_hash_mismatches_conflicting_charsets_bad_metadata_and_m
                 ocr_report=alt_ocr_dir / "accuracy-report.json",
             )
         )
+
+
+def test_package_rejects_int8_fragment_metric_mismatch_and_preexisting_engine_files(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    quantized_detector_dir: Path,
+    exported_ocr_dir: Path,
+    quantized_ocr_dir: Path,
+) -> None:
+    """INT8 fragment/report metric mismatches and pre-existing .engine/.plan files are rejected."""
+    frag_path = quantized_detector_dir / "manifest.int8.fragment.json"
+    base_frag = json.loads(frag_path.read_text(encoding="utf-8"))
+
+    # 1. fp32_metrics mismatch between INT8 fragment and report
+    bad_fp32_frag = tmp_path / "bad_fp32_metrics.int8.fragment.json"
+    frag_fp32 = json.loads(json.dumps(base_frag))
+    frag_fp32["metrics"]["fp32"]["map_50"] = (
+        0.0 if frag_fp32["metrics"]["fp32"]["map_50"] > 0.5 else 1.0
+    )
+    bad_fp32_frag.write_text(json.dumps(frag_fp32), encoding="utf-8")
+    out_fp32_mismatch = tmp_path / "out_fp32_metric_mismatch"
+    req_fp32 = PackageRequest(
+        package_name="edgealpr-eu-plates",
+        package_version="1.0.0",
+        out_dir=out_fp32_mismatch,
+        detector_fp32=exported_detector_dir / "detector.onnx",
+        detector_int8=quantized_detector_dir / "detector.int8.onnx",
+        detector_int8_fragment=bad_fp32_frag,
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        ocr_fp32=exported_ocr_dir / "ocr.onnx",
+        ocr_report=quantized_ocr_dir / "accuracy-report.json",
+        source_git_hash=GIT_HASH,
+        created_utc="2026-11-28T12:00:00Z",
+    )
+    with pytest.raises(PackageValidationError, match="fp32_metrics mismatch"):
+        assemble_package(req_fp32)
+    assert not out_fp32_mismatch.exists()
+
+    # 2. int8_metrics mismatch between INT8 fragment and report
+    bad_int8_frag = tmp_path / "bad_int8_metrics.int8.fragment.json"
+    frag_int8 = json.loads(json.dumps(base_frag))
+    frag_int8["metrics"]["int8"]["map_50"] = (
+        0.0 if frag_int8["metrics"]["int8"]["map_50"] > 0.5 else 1.0
+    )
+    bad_int8_frag.write_text(json.dumps(frag_int8), encoding="utf-8")
+    out_int8_mismatch = tmp_path / "out_int8_metric_mismatch"
+    req_int8 = PackageRequest(
+        package_name="edgealpr-eu-plates",
+        package_version="1.0.0",
+        out_dir=out_int8_mismatch,
+        detector_fp32=exported_detector_dir / "detector.onnx",
+        detector_int8=quantized_detector_dir / "detector.int8.onnx",
+        detector_int8_fragment=bad_int8_frag,
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        ocr_fp32=exported_ocr_dir / "ocr.onnx",
+        ocr_report=quantized_ocr_dir / "accuracy-report.json",
+        source_git_hash=GIT_HASH,
+        created_utc="2026-11-28T12:00:00Z",
+    )
+    with pytest.raises(PackageValidationError, match="int8_metrics mismatch"):
+        assemble_package(req_int8)
+    assert not out_int8_mismatch.exists()
+
+    # 3. Pre-existing .engine / .plan files in --out rejected before commit
+    dirty_out = tmp_path / "dirty_out"
+    dirty_out.mkdir()
+    (dirty_out / "stale.engine").write_bytes(b"trt")
+    (dirty_out / "sub").mkdir()
+    (dirty_out / "sub" / "stale.plan").write_bytes(b"trt")
+    req_dirty = _make_request(
+        out_dir=dirty_out,
+        exported_detector_dir=exported_detector_dir,
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        exported_ocr_dir=exported_ocr_dir,
+        ocr_report=quantized_ocr_dir / "accuracy-report.json",
+    )
+    with pytest.raises(PackageValidationError, match="Forbidden TensorRT engine artifact"):
+        assemble_package(req_dirty)
+    assert not (dirty_out / "manifest.json").exists()
+
+
+def test_package_explicit_charset_override_without_sibling_charset(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    quantized_detector_dir: Path,
+    exported_ocr_dir: Path,
+    quantized_ocr_dir: Path,
+) -> None:
+    """Explicit charset_path overrides missing or invalid sibling charset.txt files."""
+    import shutil
+
+    from edgealpr_export.validate.validator import validate_package
+
+    ocr_fp32_no_cs = tmp_path / "ocr_fp32_no_cs"
+    shutil.copytree(exported_ocr_dir, ocr_fp32_no_cs)
+    (ocr_fp32_no_cs / "charset.txt").unlink()
+
+    ocr_int8_bad_cs = tmp_path / "ocr_int8_bad_cs"
+    shutil.copytree(quantized_ocr_dir, ocr_int8_bad_cs)
+    (ocr_int8_bad_cs / "charset.txt").write_text("", encoding="utf-8")
+
+    orig_tokens = (exported_ocr_dir / "charset.txt").read_text(encoding="utf-8").splitlines()
+    override_charset = tmp_path / "external" / "custom_charset.txt"
+    override_charset.parent.mkdir(parents=True, exist_ok=True)
+    override_charset.write_text("\n".join([*orig_tokens[:-1], "?"]) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "pkg_charset_override"
+    req = PackageRequest(
+        package_name="edgealpr-charset-override",
+        package_version="1.0.0",
+        out_dir=out_dir,
+        detector_fp32=exported_detector_dir / "detector.onnx",
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        ocr_fp32=ocr_fp32_no_cs / "ocr.onnx",
+        ocr_int8=ocr_int8_bad_cs / "ocr.int8.onnx",
+        ocr_report=ocr_int8_bad_cs / "accuracy-report.json",
+        charset_path=override_charset,
+        source_git_hash=GIT_HASH,
+        created_utc="2026-11-28T12:00:00Z",
+    )
+    _, report = assemble_package(req)
+    assert report.valid is True
+    assert (out_dir / "charset.txt").read_bytes() == override_charset.read_bytes()
+    assert validate_package(out_dir).valid is True
+
+    bad_override = tmp_path / "external" / "bad_charset.txt"
+    bad_override.write_text("-\n0\n", encoding="utf-8")
+    bad_out = tmp_path / "pkg_bad_charset_override"
+    req_bad = PackageRequest(
+        package_name="edgealpr-charset-override",
+        package_version="1.0.0",
+        out_dir=bad_out,
+        detector_fp32=exported_detector_dir / "detector.onnx",
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        ocr_fp32=ocr_fp32_no_cs / "ocr.onnx",
+        ocr_report=ocr_int8_bad_cs / "accuracy-report.json",
+        charset_path=bad_override,
+        source_git_hash=GIT_HASH,
+        created_utc="2026-11-28T12:00:00Z",
+    )
+    with pytest.raises(PackageValidationError, match="charset length"):
+        assemble_package(req_bad)
+    assert not bad_out.exists()
+
+
+def test_loaded_int8_fragment_enforces_gate_role_and_releasable_invariants(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    quantized_detector_dir: Path,
+    exported_ocr_dir: Path,
+    quantized_ocr_dir: Path,
+) -> None:
+    """LoadedInt8Fragment and load_int8_fragment enforce gate.role, gate.passed, and releasable."""
+    det_int8_onnx = quantized_detector_dir / "detector.int8.onnx"
+    det_frag_path = quantized_detector_dir / "manifest.int8.fragment.json"
+
+    loaded = load_int8_fragment(det_int8_onnx, det_frag_path)
+    assert loaded.gate.role == loaded.model.role == "detector"
+    assert loaded.gate.passed is True
+    assert loaded.releasable is True
+
+    mismatched_gate = AccuracyGateResult(
+        role="ocr",
+        metric_name="plate_exact_match",
+        fp32_value=loaded.gate.fp32_value,
+        int8_value=loaded.gate.int8_value,
+        observed_drop=loaded.gate.observed_drop,
+        max_allowed_drop=loaded.gate.max_allowed_drop,
+        passed=True,
+    )
+    with pytest.raises(ValueError, match=r"gate\.role"):
+        LoadedInt8Fragment(
+            fragment_path=loaded.fragment_path,
+            model_path=loaded.model_path,
+            model=loaded.model,
+            source_git_hash=loaded.source_git_hash,
+            eval_dataset_hash=loaded.eval_dataset_hash,
+            fp32_metrics=loaded.fp32_metrics,
+            int8_metrics=loaded.int8_metrics,
+            gate=mismatched_gate,
+            releasable=True,
+            fp32_model_sha256=loaded.fp32_model_sha256,
+        )
+
+    failed_gate = AccuracyGateResult(
+        role="detector",
+        metric_name="map_50",
+        fp32_value=loaded.gate.fp32_value,
+        int8_value=loaded.gate.int8_value,
+        observed_drop=loaded.gate.observed_drop,
+        max_allowed_drop=loaded.gate.max_allowed_drop,
+        passed=False,
+    )
+    with pytest.raises(ValueError, match=r"gate\.passed"):
+        LoadedInt8Fragment(
+            fragment_path=loaded.fragment_path,
+            model_path=loaded.model_path,
+            model=loaded.model,
+            source_git_hash=loaded.source_git_hash,
+            eval_dataset_hash=loaded.eval_dataset_hash,
+            fp32_metrics=loaded.fp32_metrics,
+            int8_metrics=loaded.int8_metrics,
+            gate=failed_gate,
+            releasable=True,
+            fp32_model_sha256=loaded.fp32_model_sha256,
+        )
+
+    with pytest.raises(ValueError, match="releasable"):
+        LoadedInt8Fragment(
+            fragment_path=loaded.fragment_path,
+            model_path=loaded.model_path,
+            model=loaded.model,
+            source_git_hash=loaded.source_git_hash,
+            eval_dataset_hash=loaded.eval_dataset_hash,
+            fp32_metrics=loaded.fp32_metrics,
+            int8_metrics=loaded.int8_metrics,
+            gate=loaded.gate,
+            releasable=False,
+            fp32_model_sha256=loaded.fp32_model_sha256,
+        )
+
+    bad_frag = tmp_path / "mismatched_gate_role.int8.fragment.json"
+    frag_payload = json.loads(det_frag_path.read_text(encoding="utf-8"))
+    frag_payload["gate"]["role"] = "ocr"
+    bad_frag.write_text(json.dumps(frag_payload), encoding="utf-8")
+
+    with pytest.raises(ManifestValidationError, match=r"gate\.role"):
+        load_int8_fragment(det_int8_onnx, bad_frag)
+
+    out_dir = tmp_path / "out_bad_gate_role"
+    req = PackageRequest(
+        package_name="edgealpr-bad-gate-role",
+        package_version="1.0.0",
+        out_dir=out_dir,
+        detector_fp32=exported_detector_dir / "detector.onnx",
+        detector_int8=det_int8_onnx,
+        detector_int8_fragment=bad_frag,
+        detector_report=quantized_detector_dir / "accuracy-report.json",
+        ocr_fp32=exported_ocr_dir / "ocr.onnx",
+        ocr_report=quantized_ocr_dir / "accuracy-report.json",
+        source_git_hash=GIT_HASH,
+        created_utc="2026-11-28T12:00:00Z",
+    )
+    with pytest.raises(ManifestValidationError, match=r"gate\.role"):
+        assemble_package(req)
+    assert not out_dir.exists()

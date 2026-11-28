@@ -38,7 +38,11 @@ from edgealpr_export.types import (
     RoleMetricsBundle,
     ValidationReport,
 )
-from edgealpr_export.validate.validator import format_validation_report, validate_package
+from edgealpr_export.validate.validator import (
+    format_validation_report,
+    scan_forbidden_engine_files,
+    validate_package,
+)
 
 _DEFAULT_FALLBACK_GIT_HASH = "0000000"
 
@@ -76,6 +80,11 @@ def generate_golden_package(
     repo_dir: Path | None = None,
 ) -> tuple[PackageManifest, GoldenSuite, ValidationReport]:
     """Generate, validate in staging, and commit a tiny self-contained golden package."""
+    if request.out_dir.exists() and request.out_dir.is_dir():
+        forbidden = scan_forbidden_engine_files(request.out_dir.resolve())
+        if forbidden:
+            raise GoldenGenerationError("\n".join(issue.format_line() for issue in forbidden))
+
     if request.source_git_hash is not None:
         source_git_hash = request.source_git_hash
     else:
