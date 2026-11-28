@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edgealpr.local/toolkit/002-int8-quantization/accuracy-report.schema.json",
+  "title": "EdgeALPR FP32 vs INT8 Accuracy & Benchmark Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "role",
+    "fp32_model_sha256",
+    "int8_model_sha256",
+    "calibration_dataset_hash",
+    "eval_dataset_hash",
+    "quantization_config",
+    "fp32_metrics",
+    "int8_metrics",
+    "metric_deltas",
+    "gate",
+    "releasable",
+    "model_size",
+    "host_cpu_latency"
+  ],
+  "properties": {
+    "contract_version": { "type": "string", "const": "0.1.0" },
+    "role": { "type": "string", "enum": ["detector", "ocr"] },
+    "fp32_model_sha256": { "$ref": "#/$defs/sha256" },
+    "int8_model_sha256": { "$ref": "#/$defs/sha256" },
+    "calibration_dataset_hash": { "$ref": "#/$defs/sha256" },
+    "eval_dataset_hash": { "$ref": "#/$defs/sha256" },
+    "quantization_config": { "$ref": "#/$defs/quantizationConfig" },
+    "fp32_metrics": { "type": "object" },
+    "int8_metrics": { "type": "object" },
+    "metric_deltas": { "type": "object" },
+    "gate": { "$ref": "#/$defs/gateResult" },
+    "releasable": { "type": "boolean" },
+    "model_size": { "$ref": "#/$defs/modelSize" },
+    "host_cpu_latency": { "$ref": "#/$defs/hostCpuLatency" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "role": { "const": "detector" } } },
+      "then": {
+        "properties": {
+          "fp32_metrics": { "$ref": "#/$defs/detectorMetrics" },
+          "int8_metrics": { "$ref": "#/$defs/detectorMetrics" },
+          "metric_deltas": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["map_50_drop"],
+            "properties": {
+              "map_50_drop": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "role": { "const": "ocr" } } },
+      "then": {
+        "properties": {
+          "fp32_metrics": { "$ref": "#/$defs/ocrMetrics" },
+          "int8_metrics": { "$ref": "#/$defs/ocrMetrics" },
+          "metric_deltas": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["plate_exact_match_drop", "char_accuracy_drop"],
+            "properties": {
+              "plate_exact_match_drop": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+              "char_accuracy_drop": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "quantizationConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "per_channel",
+        "activation_type",
+        "weight_type",
+        "activation_symmetric",
+        "weight_symmetric",
+        "reduce_range",
+        "calibrate_method",
+        "op_types_to_quantize"
+      ],
+      "properties": {
+        "format": { "type": "string", "const": "QDQ" },
+        "per_channel": { "type": "boolean" },
+        "activation_type": { "type": "string", "enum": ["QInt8", "QUInt8"] },
+        "weight_type": { "type": "string", "enum": ["QInt8", "QUInt8"] },
+        "activation_symmetric": { "type": "boolean" },
+        "weight_symmetric": { "type": "boolean" },
+        "reduce_range": { "type": "boolean" },
+        "calibrate_method": { "type": "string", "enum": ["MinMax", "Entropy", "Percentile"] },
+        "op_types_to_quantize": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "detectorMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["map_50"],
+      "properties": {
+        "map_50": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "ocrMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plate_exact_match", "char_accuracy"],
+      "properties": {
+        "plate_exact_match": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "char_accuracy": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "metric_name",
+        "fp32_value",
+        "int8_value",
+        "observed_drop",
+        "max_allowed_drop",
+        "passed"
+      ],
+      "properties": {
+        "role": { "type": "string", "enum": ["detector", "ocr"] },
+        "metric_name": { "type": "string", "enum": ["map_50", "plate_exact_match"] },
+        "fp32_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "int8_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "observed_drop": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+        "max_allowed_drop": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "passed": { "type": "boolean" }
+      }
+    },
+    "modelSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32_bytes", "int8_bytes", "size_ratio", "reduction_percent"],
+      "properties": {
+        "fp32_bytes": { "type": "integer", "minimum": 1 },
+        "int8_bytes": { "type": "integer", "minimum": 1 },
+        "size_ratio": { "type": "number", "exclusiveMinimum": 0.0 },
+        "reduction_percent": { "type": "number" }
+      }
+    },
+    "latencyStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mean_ms",
+        "median_ms",
+        "p95_ms",
+        "min_ms",
+        "warmup_runs",
+        "timed_runs",
+        "host_arch",
+        "provider",
+        "intra_op_num_threads"
+      ],
+      "properties": {
+        "mean_ms": { "type": "number", "minimum": 0.0 },
+        "median_ms": { "type": "number", "minimum": 0.0 },
+        "p95_ms": { "type": "number", "minimum": 0.0 },
+        "min_ms": { "type": "number", "minimum": 0.0 },
+        "warmup_runs": { "type": "integer", "minimum": 0 },
+        "timed_runs": { "type": "integer", "minimum": 1 },
+        "host_arch": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "const": "CPUExecutionProvider" },
+        "intra_op_num_threads": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "hostCpuLatency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32", "int8", "speedup_ratio"],
+      "properties": {
+        "fp32": { "$ref": "#/$defs/latencyStats" },
+        "int8": { "$ref": "#/$defs/latencyStats" },
+        "speedup_ratio": { "type": "number", "exclusiveMinimum": 0.0 }
+      }
+    }
+  }
+}
