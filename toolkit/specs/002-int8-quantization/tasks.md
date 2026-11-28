@@ -150,9 +150,9 @@ description: "Actionable, dependency-ordered task list for 002-int8-quantization
 
 **Purpose**: Final schema synchronization verification, full code quality gates, and end-to-end validation against `specs/002-int8-quantization/quickstart.md`.
 
-- [ ] T034 [P] Add contract assertions in `tests/contract/test_int8_contract.py` verifying bundled schemas in `src/edgealpr_export/manifest_fragment/schemas/` stay byte-identical to `specs/002-int8-quantization/contracts/int8-manifest-fragment.schema.json` and `specs/002-int8-quantization/contracts/accuracy-report.schema.json`, and confirming zero `.engine`, `.plan`, or `.cache` files are ever created
-- [ ] T035 Run all Constitution Verification & Quality Gates in `toolkit/`: `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/mypy --strict src`, and `.venv/bin/pytest`
-- [ ] T036 Execute the end-to-end validation scenarios in `specs/002-int8-quantization/quickstart.md` and confirm all exit codes (`0`, `3`, `4`) and output artifacts match expectations
+- [X] T034 [P] Add contract assertions in `tests/contract/test_int8_contract.py` verifying bundled schemas in `src/edgealpr_export/manifest_fragment/schemas/` stay byte-identical to `specs/002-int8-quantization/contracts/int8-manifest-fragment.schema.json` and `specs/002-int8-quantization/contracts/accuracy-report.schema.json`, and confirming zero `.engine`, `.plan`, or `.cache` files are ever created
+- [X] T035 Run all Constitution Verification & Quality Gates in `toolkit/`: `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/mypy --strict src`, and `.venv/bin/pytest`
+- [X] T036 Execute the end-to-end validation scenarios in `specs/002-int8-quantization/quickstart.md` and confirm all exit codes (`0`, `3`, `4`) and output artifacts match expectations
 
 ---
 

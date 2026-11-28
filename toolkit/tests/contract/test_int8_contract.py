@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
+from typer.testing import CliRunner
 
+from edgealpr_export.cli import app
 from edgealpr_export.manifest_fragment.builder import (
     build_int8_manifest_fragment,
     load_fp32_fragment,
@@ -134,3 +136,49 @@ def test_int8_manifest_fragment_conforms_to_contract_0_1_0(
     ).to_dict()
     assert list(frag_validator.iter_errors(ocr_frag)) == []
     assert list(model_validator.iter_errors(ocr_frag["model"])) == []
+
+
+def test_bundled_int8_schemas_are_byte_identical_to_canonical_contracts() -> None:
+    """Bundled INT8 and accuracy-report schemas match specs/002 contracts byte-for-byte."""
+    bundled_dir = TOOLKIT_ROOT / "src" / "edgealpr_export" / "manifest_fragment" / "schemas"
+    contracts_dir = TOOLKIT_ROOT / "specs" / "002-int8-quantization" / "contracts"
+
+    for name in ("int8-manifest-fragment.schema.json", "accuracy-report.schema.json"):
+        assert (bundled_dir / name).read_bytes() == (contracts_dir / name).read_bytes()
+
+
+def test_quantize_cli_never_emits_forbidden_engine_or_cache_artifacts(
+    tmp_path: Path,
+    exported_detector_dir: Path,
+    exported_ocr_dir: Path,
+    detector_calib_and_eval_dirs: tuple[Path, Path],
+    ocr_calib_and_eval_dirs: tuple[Path, Path],
+) -> None:
+    """Quantize CLI outputs zero .engine, .plan, or .cache files for detector and OCR."""
+    runner = CliRunner()
+    for role, model_dir, (calib_dir, eval_dir) in (
+        ("detector", exported_detector_dir, detector_calib_and_eval_dirs),
+        ("ocr", exported_ocr_dir, ocr_calib_and_eval_dirs),
+    ):
+        out_dir = tmp_path / f"no_trt_{role}"
+        res = runner.invoke(
+            app,
+            [
+                "quantize",
+                "--model",
+                str(model_dir / f"{role}.onnx"),
+                "--calib-dir",
+                str(calib_dir),
+                "--eval-dir",
+                str(eval_dir),
+                "--out",
+                str(out_dir),
+                "--latency-warmup",
+                "1",
+                "--latency-runs",
+                "2",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        for ext in ("*.engine", "*.plan", "*.cache"):
+            assert list(out_dir.rglob(ext)) == []
