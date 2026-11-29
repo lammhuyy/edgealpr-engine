@@ -1,0 +1,156 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "edgealpr/core/bounded_spsc_queue.hpp"
+#include "edgealpr/core/frame_buffer_pool.hpp"
+#include "edgealpr/core/result_pool.hpp"
+#include "inference_backend.hpp"
+#include "messages.hpp"
+
+namespace edgealpr::core {
+
+enum class FrameProduceStatus : std::uint8_t {
+  kProduced = 0,
+  kPoolExhausted,
+  kStopped,
+};
+
+/// Abstract frame capture source owned exclusively by Thread 1 (capture).
+class IFrameSource {
+ public:
+  virtual ~IFrameSource() = default;
+
+  /// Waits for the next frame interval and populates `out_frame` using a handle
+  /// acquired from `pool`. Must return immediately with kStopped when `stop_requested`
+  /// is signaled via `notify_stop()`.
+  virtual FrameProduceStatus produce(FrameBufferPool& pool,
+                                     const std::atomic<bool>& stop_requested,
+                                     pipeline::Frame& out_frame) noexcept = 0;
+
+  /// Wakes `produce()` if it is waiting on a frame cadence timer.
+  virtual void notify_stop() noexcept = 0;
+};
+
+/// Abstract result output sink owned exclusively by Thread 3 (output).
+class IResultSink {
+ public:
+  virtual ~IResultSink() = default;
+
+  /// Writes records for `result` without throwing. Returns false on sink write error.
+  virtual bool write_result(const pipeline::DetectionResult& result,
+                            const std::string& model_package_version,
+                            const std::string& backend_name) noexcept = 0;
+
+  /// Flushes any buffered output during graceful shutdown.
+  virtual void flush() noexcept = 0;
+};
+
+/// Core-only configuration struct (zero nlohmann/json dependency) per data-model.md §2.7.
+struct PipelineOptions {
+  std::uint32_t width = 640;
+  std::uint32_t height = 480;
+  double fps = 30.0;
+  pipeline::PixelFormat pixel_format = pipeline::PixelFormat::kBGR8;
+  std::size_t buffer_pool_size = 16;
+  std::size_t q1_capacity = 4;
+  std::size_t q2_capacity = 4;
+  bool pin_threads = false;
+  int capture_core = 0;
+  int inference_core = 1;
+  int output_core = 2;
+  std::string model_package_version = "0.1.0";
+  std::string backend_name = "fake";
+};
+
+struct PipelineCountersSnapshot {
+  std::uint64_t frames_produced = 0;
+  std::uint64_t frames_processed = 0;
+  std::uint64_t dropped_pool_exhausted = 0;
+  std::uint64_t dropped_q1_overflow = 0;
+  std::uint64_t dropped_infer_error = 0;
+  std::uint64_t dropped_q2_overflow = 0;
+  std::uint64_t dropped_output_error = 0;
+  std::uint64_t dropped_shutdown = 0;
+  QueueSnapshot q1{};
+  QueueSnapshot q2{};
+  std::size_t pool_capacity = 0;
+  std::size_t pool_in_use = 0;
+  std::size_t result_pool_in_use = 0;
+
+  [[nodiscard]] std::uint64_t total_dropped() const noexcept {
+    return dropped_pool_exhausted + dropped_q1_overflow + dropped_infer_error +
+           dropped_q2_overflow + dropped_output_error + dropped_shutdown;
+  }
+
+  [[nodiscard]] bool accounting_ok() const noexcept {
+    return frames_produced == frames_processed + total_dropped();
+  }
+};
+
+/// Three-thread producer-consumer pipeline with strict single-owner stage isolation:
+/// T1 (capture) -> Q1 -> T2 (inference) -> Q2 -> T3 (output).
+class Pipeline {
+ public:
+  Pipeline(PipelineOptions options,
+           std::unique_ptr<IFrameSource> source,
+           std::unique_ptr<inference::IInferenceBackend> backend,
+           std::unique_ptr<IResultSink> sink);
+  ~Pipeline();
+
+  Pipeline(const Pipeline&) = delete;
+  Pipeline& operator=(const Pipeline&) = delete;
+  Pipeline(Pipeline&&) = delete;
+  Pipeline& operator=(Pipeline&&) = delete;
+
+  /// Launches T3, T2, and T1. Must be called at most once.
+  void start();
+
+  /// Idempotent graceful shutdown: stops T1, drains/joins T2, drains/joins T3,
+  /// and guarantees all handles are returned to the pool.
+  void stop();
+
+  [[nodiscard]] PipelineCountersSnapshot snapshot() const;
+  [[nodiscard]] const PipelineOptions& options() const noexcept;
+
+ private:
+  void run_capture();
+  void run_inference();
+  void run_output();
+
+  void decode_outputs(const inference::TensorViewSet& outputs,
+                      pipeline::DetectionResult& out) const noexcept;
+
+  PipelineOptions options_;
+  std::unique_ptr<IFrameSource> source_;
+  std::unique_ptr<inference::IInferenceBackend> backend_;
+  std::unique_ptr<IResultSink> sink_;
+
+  FrameBufferPool frame_pool_;
+  ResultPool result_pool_;
+  BoundedSpscQueue<pipeline::Frame> q1_;
+  BoundedSpscQueue<pipeline::DetectionResult> q2_;
+
+  std::atomic<bool> started_{false};
+  std::atomic<bool> stopped_{false};
+  std::atomic<bool> stop_capture_{false};
+  std::atomic<bool> stop_infer_{false};
+
+  std::atomic<std::uint64_t> frames_produced_{0};
+  std::atomic<std::uint64_t> frames_processed_{0};
+  std::atomic<std::uint64_t> dropped_pool_exhausted_{0};
+  std::atomic<std::uint64_t> dropped_infer_error_{0};
+  std::atomic<std::uint64_t> dropped_output_error_{0};
+  std::atomic<std::uint64_t> dropped_shutdown_{0};
+
+  std::thread t1_capture_{};
+  std::thread t2_inference_{};
+  std::thread t3_output_{};
+};
+
+}  // namespace edgealpr::core

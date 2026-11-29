@@ -1,0 +1,21 @@
+# C++ / CMake build artifacts
+build/
+bin/
+obj/
+out/
+*.o
+*.so
+*.a
+*.exe
+*.dll
+compile_commands.json
+.cache/
+Testing/
+
+# IDE & editor files
+.idea/
+.vscode/
+*.log
+*.tmp
+*.swp
+.DS_Store
