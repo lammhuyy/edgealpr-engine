@@ -76,7 +76,9 @@ class Sha256Hasher {
     }
     compress_block(pad_block.data());
 
-    static constexpr char kHexDigits[] = "0123456789abcdef";
+    static constexpr std::array<char, 16> kHexDigits = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    };
     std::string out(64, '0');
     for (std::size_t i = 0; i < 8u; ++i) {
       const std::uint32_t word = state_[i];

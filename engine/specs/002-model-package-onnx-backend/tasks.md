@@ -141,11 +141,11 @@ description: "Actionable, dependency-ordered tasks for Model Package Loading & O
 
 **Purpose**: Verify header isolation, multi-preset builds (`OFF` and `ON`), sanitizers, Valgrind, `aarch64` / Raspberry Pi 5 execution, and record empirical `CONF-13` results.
 
-- [ ] T030 [P] Run Constitution Principle III include-isolation audit confirming zero `#include <onnxruntime` or `<nlohmann/json.hpp>` in `include/edgealpr/core/`, `src/core/`, `include/edgealpr/vision/`, `src/vision/`, and all public headers under `include/edgealpr/`
-- [ ] T031 [P] Verify `EDGEALPR_ENABLE_ONNXRUNTIME=OFF` build & test matrix (`debug`, `asan-ubsan`, `tsan`, `aarch64-cross`) confirming zero regressions to `001` skeleton and full Principle IX compliance
-- [ ] T032 Verify `EDGEALPR_ENABLE_ONNXRUNTIME=ON` build & test matrix (`debug-ort`, `asan-ubsan-ort`, `release-ort` + Valgrind `memcheck`, `clang-tidy`) confirming zero compiler warnings, zero sanitizer errors, and zero memory leaks (depends on T025, T029)
-- [ ] T033 Run `aarch64-cross-ort` cross-compilation (and native Raspberry Pi 5 verification per `quickstart.md`) confirming golden conformance (`test_inference_backend_conformance`) and tampering startup checks pass on Raspberry Pi 5 (`aarch64`) with configurable `--intra-op-threads` (`1`, `2`, `4`) (depends on T025, T029)
-- [ ] T034 Execute end-to-end validation steps in `specs/002-model-package-onnx-backend/quickstart.md` and record empirical `CONF-13` `Ort::IoBinding` vs. `Ort::Session::Run()` allocation results in `specs/002-model-package-onnx-backend/research.md` §R1 (depends on T030, T031, T032, T033)
+- [X] T030 [P] Run Constitution Principle III include-isolation audit confirming zero `#include <onnxruntime` or `<nlohmann/json.hpp>` in `include/edgealpr/core/`, `src/core/`, `include/edgealpr/vision/`, `src/vision/`, and all public headers under `include/edgealpr/`
+- [X] T031 [P] Verify `EDGEALPR_ENABLE_ONNXRUNTIME=OFF` build & test matrix (`debug`, `asan-ubsan`, `tsan`, `aarch64-cross`) confirming zero regressions to `001` skeleton and full Principle IX compliance
+- [X] T032 Verify `EDGEALPR_ENABLE_ONNXRUNTIME=ON` build & test matrix (`debug-ort`, `asan-ubsan-ort`, `release-ort` + Valgrind `memcheck`, `clang-tidy`) confirming zero compiler warnings, zero sanitizer errors, and zero memory leaks (depends on T025, T029)
+- [ ] T033 Run `aarch64-cross-ort` cross-compilation (and native Raspberry Pi 5 verification per `quickstart.md`) confirming golden conformance (`test_inference_backend_conformance`) and tampering startup checks pass on Raspberry Pi 5 (`aarch64`) with configurable `--intra-op-threads` (`1`, `2`, `4`) (depends on T025, T029) (x86 aarch64 cross-compile of all engine targets and onnxruntime_backend.cpp verified; native Raspberry Pi 5 runtime execution pending target hardware and aarch64 libonnxruntime.so)
+- [X] T034 Execute end-to-end validation steps in `specs/002-model-package-onnx-backend/quickstart.md` and record empirical `CONF-13` `Ort::IoBinding` vs. `Ort::Session::Run()` allocation results in `specs/002-model-package-onnx-backend/research.md` §R1 (depends on T030, T031, T032, T033)
 
 ---
 

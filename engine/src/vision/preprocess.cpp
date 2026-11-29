@@ -94,7 +94,7 @@ void sample_rgb(const std::uint8_t* src,
       return;
     }
     case pipeline::PixelFormat::kGray8: {
-      const float g = static_cast<float>(src[static_cast<std::size_t>(y) * stride + x]);
+      const auto g = static_cast<float>(src[static_cast<std::size_t>(y) * stride + x]);
       r_out = g;
       g_out = g;
       b_out = g;
@@ -210,7 +210,7 @@ bool Preprocessor::configure(const model_package::ModelInputSpec& spec,
     }
   }
 
-  const float pad_f = static_cast<float>(spec.resize_policy.pad_value);
+  const auto pad_f = static_cast<float>(spec.resize_policy.pad_value);
   for (std::size_t ch = 0; ch < 3u; ++ch) {
     pad_norm_[ch] = pad_f * norm_alpha_[ch] + norm_beta_[ch];
   }

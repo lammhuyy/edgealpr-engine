@@ -202,7 +202,11 @@ bool check_object_keys(const Json& obj,
   }
   for (const auto& req : required_keys) {
     if (!obj.contains(req)) {
-      err = "Missing required field '" + section + "." + req + "'";
+      err = "Missing required field '";
+      err += section;
+      err += '.';
+      err += req;
+      err += '\'';
       return false;
     }
   }
@@ -882,8 +886,12 @@ Result<PackageManifest> parse_manifest_json(const std::string& json_text) {
     } else if (role_str == "ocr") {
       entry.role = ModelRole::kOcr;
     } else {
-      return fail(StatusCode::kInvalidArgument,
-                  "Invalid " + prefix + ".role '" + role_str + "'");
+      std::string msg = "Invalid ";
+      msg += prefix;
+      msg += ".role '";
+      msg += role_str;
+      msg += '\'';
+      return fail(StatusCode::kInvalidArgument, std::move(msg));
     }
 
     if (!get_non_empty_string(m_obj.at("file"), prefix + ".file", entry.relative_file, err)) {
@@ -908,14 +916,21 @@ Result<PackageManifest> parse_manifest_json(const std::string& json_text) {
     } else if (prec_str == "int8") {
       entry.precision = Precision::kInt8;
     } else {
-      return fail(StatusCode::kInvalidArgument,
-                  "Invalid " + prefix + ".precision '" + prec_str + "'");
+      std::string msg = "Invalid ";
+      msg += prefix;
+      msg += ".precision '";
+      msg += prec_str;
+      msg += '\'';
+      return fail(StatusCode::kInvalidArgument, std::move(msg));
     }
 
     if (!seen_role_prec.emplace(entry.role, entry.precision).second) {
-      return fail(StatusCode::kInvalidArgument,
-                  "Duplicate model entry for role='" + role_str +
-                      "', precision='" + prec_str + "'");
+      std::string msg = "Duplicate model entry for role='";
+      msg += role_str;
+      msg += "', precision='";
+      msg += prec_str;
+      msg += '\'';
+      return fail(StatusCode::kInvalidArgument, std::move(msg));
     }
 
     if (entry.precision == Precision::kInt8 && !m_obj.contains("calibration_dataset_hash")) {

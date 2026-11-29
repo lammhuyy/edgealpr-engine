@@ -214,7 +214,7 @@ PackageLoadResult load_model_package(const std::string& package_dir, bool verify
   }
 
   auto parsed = parse_manifest_json(buf.str());
-  if (!parsed.ok()) {
+  if (!parsed.ok() || !parsed.value.has_value()) {
     return PackageLoadResult{std::move(parsed.status), std::nullopt};
   }
 

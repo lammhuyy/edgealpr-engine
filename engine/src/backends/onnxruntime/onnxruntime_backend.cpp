@@ -32,36 +32,41 @@ using inference::TensorSpec;
 using inference::TensorView;
 using inference::TensorViewSet;
 
-struct FreeDeleter {
-  void operator()(void* ptr) const noexcept { std::free(ptr); }
+struct alignas(64) CacheLineBlock {
+  std::array<std::uint8_t, 64> bytes{};
 };
 
 class AlignedBuffer {
  public:
   bool allocate(std::size_t bytes) noexcept {
-    reset();
-    const std::size_t alloc_bytes = std::max<std::size_t>(bytes, 64u);
-    void* raw = nullptr;
-    if (posix_memalign(&raw, 64u, alloc_bytes) != 0 || raw == nullptr) {
+    try {
+      const std::size_t alloc_bytes = std::max<std::size_t>(bytes, 64u);
+      const std::size_t num_blocks = (alloc_bytes + 63u) / 64u;
+      blocks_.assign(num_blocks, CacheLineBlock{});
+      capacity_bytes_ = num_blocks * 64u;
+      return true;
+    } catch (...) {
+      reset();
       return false;
     }
-    std::memset(raw, 0, alloc_bytes);
-    ptr_.reset(static_cast<std::uint8_t*>(raw));
-    capacity_bytes_ = alloc_bytes;
-    return true;
   }
 
   void reset() noexcept {
-    ptr_.reset();
+    blocks_.clear();
+    blocks_.shrink_to_fit();
     capacity_bytes_ = 0;
   }
 
-  std::uint8_t* data() noexcept { return ptr_.get(); }
-  const std::uint8_t* data() const noexcept { return ptr_.get(); }
-  std::size_t capacity_bytes() const noexcept { return capacity_bytes_; }
+  std::uint8_t* data() noexcept {
+    return blocks_.empty() ? nullptr : blocks_[0].bytes.data();
+  }
+  [[nodiscard]] const std::uint8_t* data() const noexcept {
+    return blocks_.empty() ? nullptr : blocks_[0].bytes.data();
+  }
+  [[nodiscard]] std::size_t capacity_bytes() const noexcept { return capacity_bytes_; }
 
  private:
-  std::unique_ptr<std::uint8_t, FreeDeleter> ptr_{nullptr};
+  std::vector<CacheLineBlock> blocks_{};
   std::size_t capacity_bytes_ = 0;
 };
 
@@ -338,8 +343,8 @@ Status OnnxRuntimeBackend::load(const ModelSpec& spec) {
     return st;
   }
   const bool dynamic_batch = (spec.input.shape.dims[0] == -1);
-  for (std::size_t i = 0; i < spec.outputs.size(); ++i) {
-    st = validate_spec_shape(spec.outputs[i], "Output", dynamic_batch);
+  for (const auto& out_spec : spec.outputs) {
+    st = validate_spec_shape(out_spec, "Output", dynamic_batch);
     if (!st.ok()) {
       return st;
     }
@@ -433,7 +438,7 @@ Status OnnxRuntimeBackend::load(const ModelSpec& spec) {
     impl_->session = std::move(session);
     impl_->has_dynamic_batch = dynamic_batch;
 
-    const std::size_t num_slots = static_cast<std::size_t>(max_batch - min_batch + 1);
+    const auto num_slots = static_cast<std::size_t>(max_batch - min_batch + 1);
     impl_->slots.reserve(num_slots);
 
     for (std::int64_t b = min_batch; b <= max_batch; ++b) {

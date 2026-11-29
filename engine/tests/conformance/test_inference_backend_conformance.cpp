@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <new>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,10 @@ struct BackendConformanceParam {
   std::function<std::unique_ptr<inference::IInferenceBackend>()> create{};
   std::function<bool(inference::ModelSpec& out_spec)> make_valid_spec{};
 };
+
+void PrintTo(const BackendConformanceParam& param, std::ostream* os) {
+  *os << param.name;
+}
 
 std::vector<BackendConformanceParam> build_conformance_params() {
   std::vector<BackendConformanceParam> params;

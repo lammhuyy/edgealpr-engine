@@ -161,7 +161,7 @@ int main(int argc, char* argv[]) {
     return 2;
 #else
     const auto pkg_res = edgealpr::model_package::load_model_package(cfg.model_package_path, true);
-    if (!pkg_res.ok()) {
+    if (!pkg_res.ok() || !pkg_res.package.has_value()) {
       std::cerr << "Model package error: " << pkg_res.status.message << '\n';
       return 2;
     }

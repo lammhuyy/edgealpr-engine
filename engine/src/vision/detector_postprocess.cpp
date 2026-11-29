@@ -115,8 +115,8 @@ bool DetectorPostprocessor::configure(const model_package::DetectorOutputSpec& o
     const std::int64_t d1 = t0.shape.dims[1];
     const std::int64_t d2 = t0.shape.dims[2];
     // Infer [1, C, N] vs [1, N, C]:
-    // [1, N, C] when C is in [5, 16] and N < 5 or N > C (e.g. [1, 2, 6], [1, 1, 5], [1, 100, 6]).
-    if (d2 >= 5 && d2 <= 16 && (d1 >= 0 && (d1 < 5 || d1 > d2))) {
+    // [1, N, C] when C is in [5, 16] and N < 5 or N > C, or whenever d1 < 5 and d2 >= 5.
+    if ((d2 >= 5 && d2 <= 16 && d1 >= 0 && (d1 < 5 || d1 > d2)) || (d1 < 5 && d2 >= 5)) {
       layout_kind_ = LayoutKind::kBoxesFirst;
       max_candidates_ = d1 > 0 ? static_cast<std::size_t>(d1) : kDynamicCandidateCap;
       channel_count_ = static_cast<std::size_t>(d2);
@@ -124,10 +124,6 @@ bool DetectorPostprocessor::configure(const model_package::DetectorOutputSpec& o
       layout_kind_ = LayoutKind::kChannelsFirst;
       channel_count_ = static_cast<std::size_t>(d1);
       max_candidates_ = d2 > 0 ? static_cast<std::size_t>(d2) : kDynamicCandidateCap;
-    } else if (d2 >= 5) {
-      layout_kind_ = LayoutKind::kBoxesFirst;
-      max_candidates_ = d1 > 0 ? static_cast<std::size_t>(d1) : kDynamicCandidateCap;
-      channel_count_ = static_cast<std::size_t>(d2);
     } else {
       if (error_out != nullptr) {
         *error_out = "Detector output tensor must have at least 5 fields per candidate";
@@ -253,8 +249,8 @@ bool DetectorPostprocessor::decode(const inference::TensorViewSet& outputs,
     }
 
     if (out_spec_.coords_normalized) {
-      const float mw = static_cast<float>(model_width_);
-      const float mh = static_cast<float>(model_height_);
+      const auto mw = static_cast<float>(model_width_);
+      const auto mh = static_cast<float>(model_height_);
       mx1 *= mw;
       mx2 *= mw;
       my1 *= mh;
@@ -262,8 +258,8 @@ bool DetectorPostprocessor::decode(const inference::TensorViewSet& outputs,
     }
 
     // Map from model input pixels back to original source-frame pixels and clamp.
-    const float src_w_f = static_cast<float>(transform.src_width);
-    const float src_h_f = static_cast<float>(transform.src_height);
+    const auto src_w_f = static_cast<float>(transform.src_width);
+    const auto src_h_f = static_cast<float>(transform.src_height);
     const float fx1 = std::clamp((mx1 - transform.pad_x) / transform.scale_x, 0.0f, src_w_f);
     const float fy1 = std::clamp((my1 - transform.pad_y) / transform.scale_y, 0.0f, src_h_f);
     const float fx2 = std::clamp((mx2 - transform.pad_x) / transform.scale_x, 0.0f, src_w_f);

@@ -30,9 +30,9 @@ class OnnxRuntimeBackend final : public inference::IInferenceBackend {
   inference::Status load(const inference::ModelSpec& spec) override;
   inference::Result<inference::TensorViewSet> infer(const inference::TensorView& input) override;
 
-  inference::BackendInfo info() const override;
-  inference::Shape input_shape() const noexcept override;
-  std::vector<inference::Shape> output_shapes() const override;
+  [[nodiscard]] inference::BackendInfo info() const override;
+  [[nodiscard]] inference::Shape input_shape() const noexcept override;
+  [[nodiscard]] std::vector<inference::Shape> output_shapes() const override;
 
  private:
   struct Impl;
