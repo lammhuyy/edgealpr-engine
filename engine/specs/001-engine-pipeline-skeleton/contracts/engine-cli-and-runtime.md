@@ -27,8 +27,8 @@ edgealpr_engine --config <path/to/config.json> [--duration-sec <seconds>] [--fak
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Clean startup, run, graceful shutdown (on `SIGINT` or `--duration-sec`), metrics emitted, zero accounting discrepancy. |
-| `1` | Startup configuration error (missing file, malformed JSON, schema violation, unsupported contract major version, undersized buffer pool, unsupported non-skeleton backend/camera/RTSP option). |
-| `2` | Startup OS/runtime initialization error (invalid or disallowed CPU core pinning, `pthread_setaffinity_np` failure, output file open failure, signal pipe failure). |
+| `1` | Startup configuration/schema error (missing file, malformed JSON, schema violation, unsupported contract major version, negative/non-integer CPU core ID, undersized buffer pool, unsupported non-skeleton backend/camera/RTSP option). |
+| `2` | Startup OS/runtime initialization error (non-negative CPU core ID disallowed by `sched_getaffinity`, `pthread_setaffinity_np` failure, output file open failure, signal pipe failure). |
 
 ---
 

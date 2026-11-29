@@ -56,6 +56,17 @@ cmake --build --preset release -j
 ctest --preset release --output-on-failure
 ```
 
+### 2.5 Static Analysis (`clang-tidy`) & `aarch64` Cross-Compilation
+
+```bash
+# Static analysis (when clang-tidy is installed; uses compile_commands.json from debug preset)
+clang-tidy -p build/debug src/core/*.cpp src/backends/*.cpp src/io/*.cpp src/main.cpp
+
+# ARM64 (Raspberry Pi 5) cross-compilation check (when aarch64-linux-gnu-g++ is installed)
+cmake --preset aarch64-cross
+cmake --build --preset aarch64-cross -j
+```
+
 ---
 
 ## 3. End-to-End Validation Scenarios
@@ -115,5 +126,5 @@ timeout -s INT 10s ./build/release/edgealpr_engine \
 Run with:
 1. Malformed JSON -> non-zero exit (`1`) + clear diagnostic.
 2. `"contract_version": "1.0.0"` -> non-zero exit (`1`) + major version mismatch diagnostic.
-3. Invalid CPU core ID (e.g., `999`) -> non-zero exit (`2` or `1`) + core affinity diagnostic.
+3. Disallowed host CPU core ID (e.g., `999`) -> non-zero exit (`2`) + core affinity diagnostic; negative core ID (e.g., `-1`) -> non-zero exit (`1`) + schema validation diagnostic.
 4. Undersized `buffer_pool_size` (e.g., `2` when `q1 + q2 + 3 > 2`) -> non-zero exit (`1`) + pool sizing diagnostic.

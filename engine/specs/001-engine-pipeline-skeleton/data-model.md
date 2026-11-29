@@ -28,7 +28,9 @@ All wire/inter-stage message types directly use the canonical `0.1.0` headers in
 | --- | --- | --- | --- |
 | `Status` / `StatusCode` | `edgealpr::inference` | `code` (`kOk`, `kInvalidArgument`, `kNotLoaded`, `kFileNotFound`, `kChecksumMismatch`, `kShapeMismatch`, `kDTypeMismatch`, `kUnsupported`, `kBackendError`), `message` | Returned instead of throwing exceptions on hot path. |
 | `Result<T>` | `edgealpr::inference` | `status`, `std::optional<T> value` | `ok()` iff `status.ok() && value.has_value()`. |
-| `Shape` / `TensorSpec` / `ModelSpec` | `edgealpr::inference` | Fixed `std::array<int64_t, 8> dims`, `rank`, `DataType`, `Precision` | Validated in `load()`; `FakeBackend` accepts synthetic `ModelSpec` without requiring an on-disk ONNX file. |
+| `Shape` | `edgealpr::inference` | `dims` (`std::array<int64_t, 8>`), `rank` (`size_t`) | Fixed-capacity tensor shape (`-1` denotes dynamic dim). |
+| `TensorSpec` | `edgealpr::inference` | `name` (`std::string`), `shape` (`Shape`), `dtype` (`DataType`) | Expected input/output tensor metadata validated in `load()`. |
+| `ModelSpec` | `edgealpr::inference` | `model_path` (`std::string`), `expected_sha256` (`std::string`), `precision` (`Precision`), `input` (`TensorSpec`), `outputs` (`std::vector<TensorSpec>`), `cache_dir` (`std::string`) | Validated in `load()`; `FakeBackend` accepts synthetic `ModelSpec` without requiring an on-disk ONNX file or SHA-256 verification. |
 | `TensorView` / `TensorViewSet` | `edgealpr::inference` | Non-owning `data`, `byte_size`, `shape`, `dtype`, `name`; fixed `std::array<TensorView, 8>` + `count` | Returned by `infer()`; memory owned by backend and valid until next `infer()` or destruction. |
 | `BackendInfo` | `edgealpr::inference` | `backend_name` (`"fake"`), `precision`, `device` (`"cpu"`) | Reported via `info()` and copied to `LogRecord::backend_name`. |
 
@@ -137,10 +139,12 @@ Parsed once at startup via `nlohmann/json` and strictly validated against `../co
 ### 2.5 `FakeBackend` & `FakeBackendConfig` (`engine/include/edgealpr/backends/fake_backend.hpp`)
 
 - Implements `edgealpr::inference::IInferenceBackend` (`backend_name = "fake"`, `device = "cpu"`).
-- **Canned Detection Configuration**:
-  - Supports either raw output tensor sequences matching `ModelSpec` (for conformance tests `CONF-11`–`CONF-16`) OR high-level canned detection frames (`CannedDetection { bbox, confidence, track_id, plate_text }`) packed into a preallocated `kFloat32` detector output tensor `[1, N, 6]` (`x1, y1, x2, y2, conf, class_or_id`) plus optional preallocated canned plate text lookup table (so Stage 2 decodes `TensorViewSet` deterministically with 0 heap allocations).
+- **Canned Detection Configuration** (strictly through `IInferenceBackend::infer()` `TensorViewSet` so `edgealpr_core` NEVER includes `fake_backend.hpp`):
+  - Supports either raw output tensor sequences matching `ModelSpec` (for conformance tests `CONF-11`–`CONF-16`) OR high-level canned detection frames (`CannedDetection` with `bbox`, `confidence`, `track_id`, `plate_text` <= 15 ASCII bytes) packed at `load()` into two preallocated standard output tensors in `TensorViewSet`:
+    - Output 0 (`"boxes"`): `kFloat32`, shape `[1, N, 6]` (`x1, y1, x2, y2, confidence, track_id_as_float`).
+    - Output 1 (`"plate_texts"`): `kUInt8`, shape `[1, N, 16]` (null-padded 16-byte ASCII slots per detection; decoded directly into `OcrResult::text` within SSO with 0 heap allocations).
   - Supports repeating call-indexed sequences (wraps via `call_index % sequence.size()`).
-  - Supports fault injection (`std::vector<FaultRule { call_index, Status }>`) and configurable artificial latency (`std::chrono::microseconds simulated_latency`) for saturation/backpressure tests.
+  - Supports fault injection (`std::vector<FaultRule>` where each `FaultRule` has `call_index` and `Status`) and configurable artificial latency (`FakeBackendConfig.simulated_latency`, `std::chrono::microseconds`) for saturation/backpressure tests.
 
 ### 2.6 `LatencyHistogram` & `PipelineMetrics` (`engine/include/edgealpr/core/metrics.hpp`)
 
@@ -162,6 +166,14 @@ Parsed once at startup via `nlohmann/json` and strictly validated against `../co
   - **Accounting Invariant**:
     - `total_dropped = dropped_pool_exhausted + dropped_q1_overflow + dropped_infer_error + dropped_q2_overflow + dropped_output_error + dropped_shutdown`
     - `frames_produced == frames_processed + total_dropped` (verified by unit tests, integration tests, and shutdown report).
+
+### 2.7 `PipelineOptions` (`engine/include/edgealpr/core/pipeline.hpp`)
+
+- Lightweight core-only configuration struct (zero `nlohmann/json` dependency) passed to `Pipeline` so US1 tests instantiate the pipeline programmatically before `ConfigLoader` is wired in US3:
+  - `width`, `height` (`uint32_t >= 1`), `fps` (`double > 0.0`), `pixel_format` (`PixelFormat`)
+  - `buffer_pool_size` (`uint32_t >= q1_capacity + q2_capacity + 3`), `q1_capacity` (`uint32_t >= 1`), `q2_capacity` (`uint32_t >= 1`)
+  - `pin_threads` (`bool`, default `false` for standalone unit/US1 tests, `true` when constructed from `RuntimeConfig`), `capture_core`, `inference_core`, `output_core` (`int >= 0`)
+  - `model_package_version` (`std::string`, default `"0.1.0"`), `backend_name` (`std::string`, default `"fake"`)
 
 ---
 

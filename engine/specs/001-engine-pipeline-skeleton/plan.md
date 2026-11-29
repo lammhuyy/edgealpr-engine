@@ -45,8 +45,8 @@ Build the C++17 three-thread producer-consumer engine skeleton (`capture -> infe
 | **V** | **Bounded Queues and Backpressure** (fixed capacity, drop-oldest, capture never blocks, drop counter increments) | PASS | `BoundedSpscQueue<T>` enforces fixed startup capacity, evicts oldest on full, returns evicted item for immediate outside-lock `FrameBufferPool::release`, increments `QueueCounters::dropped`, and never blocks T1. Verified by saturation tests (`SC-004`). | **PASS** |
 | **VI** | **Fail-Loud Startup, Graceful Runtime Errors** (reject unknown major contract versions & bad config at startup; degrade gracefully on runtime faults; no hot-path exceptions) | PASS | `ConfigLoader` validates JSON syntax, `contract_version` major == `0`, strict schema (`additionalProperties: false`), `sched_getaffinity` core validity, and `buffer_pool_size >= q1_cap + q2_cap + 3` before spawning threads (exits non-zero with diagnostic). Runtime faults (`FakeBackend` errors, sink write errors) release handles, increment drop counters, and never throw on hot path. | **PASS** |
 | **VII** | **Contract Fidelity** (`pipeline-messages`, `inference-backend`, `external-outputs` `0.1.0`; `model-package` `0.1.0` deferred to real-model milestone) | PASS | Consumes `../contracts/pipeline-messages/messages.hpp` and `../contracts/inference-backend/inference_backend.hpp` directly via `edgealpr_contracts`; validates config against `runtime_config.schema.json` and emits JSONL matching `log_record.schema.json`; runs parameterized GoogleTest conformance suite against `FakeBackend`. (`model-package` `0.1.0` checksum/ONNX manifest loader is explicitly out of scope per user Non-Goals "no real models" and will be added when real backends are introduced.) | **PASS** |
-| **VIII** | **Measured, Not Assumed** (per-stage latency, queue depths, drops from day one; `-Wall -Wextra -Werror`, sanitizers, Valgrind) | PASS | `MetricsCollector` with fixed-bucket `LatencyHistogram` (`p50`/`p95`/`p99` via `steady_clock`), queue current/peak depths, and exact produced/processed/dropped report printed on shutdown. CMake enables `-Wall -Wextra -Werror` and defines `debug`, `release` (Valgrind), `asan-ubsan`, and `tsan` presets. | **PASS** |
-| **IX** | **Build Discipline** (CMake, C++17, GoogleTest, `aarch64` cross-compile ready, optional backends as CMake options) | PASS | CMake 3.20+ with `CMakePresets.json`, `CMAKE_CXX_STANDARD 17`, GoogleTest (`find_package` + `FetchContent` fallback), `EDGEALPR_ENABLE_ONNXRUNTIME=OFF`, `EDGEALPR_ENABLE_TENSORRT=OFF`, `EDGEALPR_ENABLE_RTSP=OFF`, portable Linux C++17 (no x86 intrinsics). | **PASS** |
+| **VIII** | **Measured, Not Assumed** (per-stage latency, queue depths, drops from day one; `-Wall -Wextra -Werror`, `clang-tidy`, sanitizers, Valgrind) | PASS | `PipelineMetrics` with fixed-bucket `LatencyHistogram` (`p50`/`p95`/`p99` via `steady_clock`), queue current/peak depths, and exact produced/processed/dropped report printed on shutdown. CMake enforces `-Wall -Wextra -Werror`, exports `compile_commands.json` with `.clang-tidy` ownership/safety checks, and defines `debug`, `release` (Valgrind), `asan-ubsan`, and `tsan` presets. | **PASS** |
+| **IX** | **Build Discipline** (CMake, C++17, GoogleTest, `aarch64` cross-compile ready, optional backends as CMake options) | PASS | CMake 3.20+ with `CMakePresets.json` (including `aarch64-cross` preset + `cmake/toolchains/aarch64-linux-gnu.cmake`), `CMAKE_CXX_STANDARD 17`, GoogleTest (`find_package` + `FetchContent` fallback), `EDGEALPR_ENABLE_ONNXRUNTIME=OFF`, `EDGEALPR_ENABLE_TENSORRT=OFF`, `EDGEALPR_ENABLE_RTSP=OFF`, portable Linux C++17 (no x86 intrinsics). | **PASS** |
 | **X** | **Scope Control** (MVP-first; RTSP & TensorRT stretch goals excluded) | PASS | Zero camera, zero ONNX Runtime, zero TensorRT, zero tracker, zero OCR model, zero RTSP code or dependencies. | **PASS** |
 
 **Gate Result**: **ALL 10 PRINCIPLES PASS** (pre-design and post-design). Zero unjustified violations.
@@ -102,7 +102,9 @@ Build the C++17 three-thread producer-consumer engine skeleton (`capture -> infe
   |    - stage2_latency_hist        |  <-- ResultPool::acquire() (pre-reserved)     |         |
   |                                 |                                               |         |
   |   * Passes TensorView of frame  |                                               |         |
-  |   * Decodes canned TensorViewSet|                                               |         |
+  |   * Decodes TensorViewSet       |                                               |         |
+  |     ([boxes] + [plate_texts])   |                                               |         |
+  |     via inference_backend.hpp   |                                               |         |
   |   * Moves handle -> DetectionResult                                             |         |
   +----------------+----------------+                                               |         |
                    |                                                                |         |
@@ -157,8 +159,12 @@ engine/specs/001-engine-pipeline-skeleton/
 
 ```text
 engine/
-├── CMakeLists.txt                         # Top-level CMake (C++17, -Wall -Wextra -Werror, optional backend flags)
-├── CMakePresets.json                      # Presets: debug, release (Valgrind), asan-ubsan, tsan
+├── .clang-tidy                            # Ownership, bugprone, concurrency & modernize static-analysis checks
+├── CMakeLists.txt                         # Top-level CMake (C++17, -Wall -Wextra -Werror, export compile_commands.json)
+├── CMakePresets.json                      # Presets: debug, release (Valgrind), asan-ubsan, tsan, aarch64-cross
+├── cmake/
+│   └── toolchains/
+│       └── aarch64-linux-gnu.cmake        # ARM64 cross-compilation toolchain file (Raspberry Pi 5 target)
 ├── configs/
 │   └── skeleton_30fps.json                # Sample Contract D 0.1.0 config (synthetic 30fps + fake + stdout)
 ├── include/
@@ -220,9 +226,16 @@ engine/
 | `release` | `build/release` | `-O2 -g -DNDEBUG -Wall -Wextra -Werror` | **Valgrind `memcheck`**, `perf` profiling, and 60 s soak tests |
 | `asan-ubsan` | `build/asan-ubsan` | `-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror` | Memory safety, leak detection, and UB verification |
 | `tsan` | `build/tsan` | `-O1 -g -fno-omit-frame-pointer -fsanitize=thread -Wall -Wextra -Werror` | Multi-threaded race detection on queues, pools, and shutdown |
+| `aarch64-cross` | `build/aarch64-cross` | `aarch64-linux-gnu-g++`, `-O2 -Wall -Wextra -Werror` | ARM64 (Raspberry Pi 5) cross-compilation gate (Principle IX) |
 
 ---
 
 ## Complexity Tracking
 
-> No Constitution violations exist. All ten principles are satisfied natively by the Phase 1 design.
+> Scoped skeleton deferrals recorded per Constitution Governance (explicitly aligned with feature Non-Goals: no real models, camera, tracker, or RTSP).
+
+| Constitution Item | Scoped Deferral | Justification & Target Milestone |
+| --- | --- | --- |
+| Principle VII (`model-package` `0.1.0`) | Manifest/SHA-256 package loader not implemented in skeleton | Feature explicitly excludes real ML models (`FakeBackend` uses synthetic `ModelSpec`). `model-package` `0.1.0` loader will be added in the next milestone with the ONNX Runtime backend. |
+| Principle VII (Contract D §1 log file rotation) | Size-based file archive rotation (`plates.jsonl.1..N`) deferred | Skeleton writes compact JSONL to `stdout` or a single file path (schema fields still parsed/validated in `ConfigLoader`). Rotation will be added with NVMe production logging. |
+| Principle VIII (`perf` final benchmark report) | `perf` CPU flamegraph/benchmark archive deferred | Skeleton delivers day-one latency histograms, queue depths, sanitizer runs, and Valgrind `memcheck` on 60 s 30 fps soak runs; `perf` hardware profiling applies to the final real-inference benchmark report. |
