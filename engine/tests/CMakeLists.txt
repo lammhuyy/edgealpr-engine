@@ -29,6 +29,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_metrics.cpp")
     unit/test_metrics.cpp
     edgealpr_core
   )
+  target_compile_definitions(test_metrics PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_thread_pinning.cpp")

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -12,10 +13,12 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "edgealpr/backends/fake_backend.hpp"
 #include "edgealpr/core/pipeline.hpp"
 #include "edgealpr/io/jsonl_writer.hpp"
+#include "edgealpr/io/signal_handler.hpp"
 #include "edgealpr/io/synthetic_source.hpp"
 
 #if defined(EDGEALPR_ENABLE_ALLOC_TRAP) && !defined(__SANITIZE_ADDRESS__) && \
@@ -288,6 +291,119 @@ TEST(PipelineE2ETest, SteadyStatePipelinePerformsZeroHeapAllocations) {
   EXPECT_TRUE(snap.accounting_ok());
   EXPECT_EQ(snap.pool_in_use, 0u);
   EXPECT_EQ(snap.result_pool_in_use, 0u);
+  std::fclose(tmp);
+}
+
+TEST(PipelineE2ETest, ImmediateSigintBeforeFirstFrameShutsDownCleanly) {
+  io::SignalHandler signal_handler;
+
+  core::PipelineOptions opts{};
+  opts.width = 32;
+  opts.height = 32;
+  opts.fps = 30.0;
+  opts.pixel_format = pipeline::PixelFormat::kBGR8;
+  opts.buffer_pool_size = 12;
+  opts.q1_capacity = 4;
+  opts.q2_capacity = 4;
+
+  backends::FakeBackendConfig backend_cfg{};
+  backend_cfg.canned_frames = {
+      {backends::CannedDetection{
+          pipeline::BoundingBox{1.0f, 1.0f, 10.0f, 10.0f}, 0.9f, 1u, "51A-11111"}}};
+  auto backend = std::make_unique<backends::FakeBackend>(std::move(backend_cfg));
+  ASSERT_TRUE(backend->load(
+      backends::make_default_model_spec(
+          opts.width, opts.height, 3, inference::Precision::kFp32, inference::DataType::kUInt8))
+                  .ok());
+
+  std::FILE* tmp = std::tmpfile();
+  ASSERT_NE(tmp, nullptr);
+
+  auto source = std::make_unique<io::SyntheticFrameSource>(
+      opts.width, opts.height, opts.fps, opts.pixel_format);
+  auto sink = std::make_unique<io::JsonlWriter>(tmp);
+
+  core::Pipeline pipeline(opts, std::move(source), std::move(backend), std::move(sink));
+
+  // Send SIGINT immediately before starting/producing frames.
+  ASSERT_EQ(::kill(::getpid(), SIGINT), 0);
+  EXPECT_EQ(signal_handler.wait_for_sigint(std::chrono::milliseconds(1000)),
+            io::SignalWaitResult::kSignaled);
+
+  pipeline.start();
+  const auto t0 = std::chrono::steady_clock::now();
+  pipeline.stop();
+  const auto elapsed = std::chrono::steady_clock::now() - t0;
+
+  EXPECT_LT(elapsed, std::chrono::seconds(5));
+  const auto metrics = pipeline.collect_metrics();
+  EXPECT_TRUE(metrics.accounting_ok());
+  EXPECT_EQ(metrics.pool_in_use_at_shutdown, 0u);
+  EXPECT_EQ(pipeline.snapshot().result_pool_in_use, 0u);
+  const auto s1 = metrics.stage1_capture.summarize();
+  EXPECT_GE(s1.p50_us, 0.0);
+  std::fclose(tmp);
+}
+
+TEST(PipelineE2ETest, RepeatedSigintUnderLoadShutsDownWithinBoundWithMetrics) {
+  io::SignalHandler signal_handler;
+
+  core::PipelineOptions opts{};
+  opts.width = 64;
+  opts.height = 48;
+  opts.fps = 60.0;
+  opts.pixel_format = pipeline::PixelFormat::kBGR8;
+  opts.buffer_pool_size = 16;
+  opts.q1_capacity = 4;
+  opts.q2_capacity = 4;
+
+  backends::FakeBackendConfig backend_cfg{};
+  backend_cfg.canned_frames = {
+      {backends::CannedDetection{
+          pipeline::BoundingBox{5.0f, 5.0f, 40.0f, 30.0f}, 0.94f, 1u, "51A-22222"}}};
+  auto backend = std::make_unique<backends::FakeBackend>(std::move(backend_cfg));
+  ASSERT_TRUE(backend->load(
+      backends::make_default_model_spec(
+          opts.width, opts.height, 3, inference::Precision::kFp32, inference::DataType::kUInt8))
+                  .ok());
+
+  std::FILE* tmp = std::tmpfile();
+  ASSERT_NE(tmp, nullptr);
+
+  auto source = std::make_unique<io::SyntheticFrameSource>(
+      opts.width, opts.height, opts.fps, opts.pixel_format);
+  auto sink = std::make_unique<io::JsonlWriter>(tmp);
+
+  core::Pipeline pipeline(opts, std::move(source), std::move(backend), std::move(sink));
+  pipeline.start();
+
+  std::thread killer([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    ::kill(::getpid(), SIGINT);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ::kill(::getpid(), SIGINT);
+    ::kill(::getpid(), SIGINT);
+  });
+
+  EXPECT_EQ(signal_handler.wait_for_sigint(std::chrono::milliseconds(3000)),
+            io::SignalWaitResult::kSignaled);
+  const auto stop_start = std::chrono::steady_clock::now();
+  pipeline.stop();
+  const auto stop_elapsed = std::chrono::steady_clock::now() - stop_start;
+  killer.join();
+
+  EXPECT_LT(stop_elapsed, std::chrono::seconds(5));
+  const auto metrics = pipeline.collect_metrics();
+  EXPECT_GE(metrics.frames_produced, 10u);
+  EXPECT_GE(metrics.frames_processed, 8u);
+  EXPECT_TRUE(metrics.accounting_ok());
+  EXPECT_EQ(metrics.pool_in_use_at_shutdown, 0u);
+  EXPECT_EQ(pipeline.snapshot().result_pool_in_use, 0u);
+
+  EXPECT_GT(metrics.stage1_capture.count(), 0u);
+  EXPECT_GT(metrics.stage2_inference.count(), 0u);
+  EXPECT_GT(metrics.stage3_output.count(), 0u);
+  EXPECT_GT(metrics.end_to_end.count(), 0u);
   std::fclose(tmp);
 }
 

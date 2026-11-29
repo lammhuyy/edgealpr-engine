@@ -1,0 +1,167 @@
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+#include "edgealpr/io/config.hpp"
+
+namespace edgealpr::io::testing {
+
+namespace {
+
+std::string make_valid_json() {
+  return R"({
+    "contract_version": "0.1.0",
+    "camera": {
+      "source": "synthetic",
+      "width": 640,
+      "height": 480,
+      "fps": 30.0,
+      "pixel_format": "BGR8",
+      "buffer_pool_size": 16
+    },
+    "backend": {
+      "type": "fake",
+      "precision": "fp32"
+    },
+    "thread_cpu_pinning": {
+      "capture": 0,
+      "detector": 1,
+      "logger": 2
+    },
+    "thresholds": {
+      "detector_conf": 0.5,
+      "detector_nms_iou": 0.45,
+      "ocr_conf": 0.6,
+      "min_confirm_frames": 1
+    },
+    "model_package_path": "fake://0.1.0",
+    "logging": {
+      "path": "stdout",
+      "max_file_size_mb": 10,
+      "max_rotated_files": 3,
+      "queue_capacity": 4
+    },
+    "rtsp": {
+      "enabled": false
+    }
+  })";
+}
+
+}  // namespace
+
+TEST(ConfigLoaderTest, ParsesValidContractDConfigAndConvertsToPipelineOptions) {
+  const auto res = load_runtime_config_from_string(make_valid_json());
+  ASSERT_TRUE(res.ok) << res.error;
+
+  EXPECT_EQ(res.config.contract_version, "0.1.0");
+  EXPECT_EQ(res.config.camera.source, "synthetic");
+  EXPECT_EQ(res.config.camera.width, 640u);
+  EXPECT_EQ(res.config.camera.height, 480u);
+  EXPECT_DOUBLE_EQ(res.config.camera.fps, 30.0);
+  EXPECT_EQ(res.config.camera.pixel_format, pipeline::PixelFormat::kBGR8);
+  EXPECT_EQ(res.config.camera.buffer_pool_size, 16u);
+  EXPECT_EQ(res.config.backend.type, "fake");
+  EXPECT_EQ(res.config.backend.precision, inference::Precision::kFp32);
+  EXPECT_EQ(res.config.thread_cpu_pinning.capture_core, 0);
+  EXPECT_EQ(res.config.thread_cpu_pinning.inference_core, 1);
+  EXPECT_EQ(res.config.thread_cpu_pinning.output_core, 2);
+  EXPECT_EQ(res.config.q1_capacity, 4u);
+  EXPECT_EQ(res.config.q2_capacity, 4u);
+  EXPECT_FALSE(res.config.rtsp.enabled);
+
+  const auto opts = to_pipeline_options(res.config);
+  EXPECT_TRUE(opts.pin_threads);
+  EXPECT_EQ(opts.capture_core, 0);
+  EXPECT_EQ(opts.inference_core, 1);
+  EXPECT_EQ(opts.output_core, 2);
+  EXPECT_EQ(opts.model_package_version, "0.1.0");
+  EXPECT_EQ(opts.backend_name, "fake");
+}
+
+TEST(ConfigLoaderTest, AcceptsInferenceKeyFallbackAndFileLoading) {
+  std::string json = make_valid_json();
+  const auto pos = json.find(R"("detector": 1)");
+  ASSERT_NE(pos, std::string::npos);
+  json.replace(pos, 13, R"("inference": 3)");
+
+  const std::string path = "/tmp/edgealpr_test_valid_config.json";
+  {
+    std::ofstream ofs(path);
+    ofs << json;
+  }
+  const auto res = load_runtime_config_from_file(path);
+  std::remove(path.c_str());
+
+  ASSERT_TRUE(res.ok) << res.error;
+  EXPECT_EQ(res.config.thread_cpu_pinning.inference_core, 3);
+}
+
+TEST(ConfigLoaderTest, RejectsMissingFileAndMalformedJson) {
+  const auto missing = load_runtime_config_from_file("/tmp/definitely_missing_edgealpr_cfg.json");
+  EXPECT_FALSE(missing.ok);
+  EXPECT_FALSE(missing.error.empty());
+
+  const auto malformed = load_runtime_config_from_string("{not valid json");
+  EXPECT_FALSE(malformed.ok);
+  EXPECT_NE(malformed.error.find("Malformed JSON"), std::string::npos);
+}
+
+TEST(ConfigLoaderTest, RejectsUnknownFieldsAndBadContractMajorVersion) {
+  std::string unknown_root = make_valid_json();
+  const auto end_pos = unknown_root.rfind('}');
+  unknown_root.insert(end_pos, R"(, "unexpected_key": 123)");
+  EXPECT_FALSE(load_runtime_config_from_string(unknown_root).ok);
+
+  std::string bad_major = make_valid_json();
+  bad_major.replace(bad_major.find("0.1.0"), 5, "1.0.0");
+  const auto major_res = load_runtime_config_from_string(bad_major);
+  EXPECT_FALSE(major_res.ok);
+  EXPECT_NE(major_res.error.find("major"), std::string::npos);
+
+  std::string bad_semver = make_valid_json();
+  bad_semver.replace(bad_semver.find("0.1.0"), 5, "01.0.0");
+  EXPECT_FALSE(load_runtime_config_from_string(bad_semver).ok);
+}
+
+TEST(ConfigLoaderTest, RejectsInvalidBoundsNegativeCoreAndNonSkeletonOptions) {
+  // Negative CPU core ID fails config validation.
+  {
+    std::string neg_core = make_valid_json();
+    neg_core.replace(neg_core.find(R"("capture": 0)"), 12, R"("capture": -1)");
+    EXPECT_FALSE(load_runtime_config_from_string(neg_core).ok);
+  }
+
+  // Non-synthetic camera source fails loudly.
+  {
+    std::string real_cam = make_valid_json();
+    real_cam.replace(real_cam.find(R"("synthetic")"), 11, R"("/dev/video0")");
+    EXPECT_FALSE(load_runtime_config_from_string(real_cam).ok);
+  }
+
+  // Non-fake backend fails loudly.
+  {
+    std::string ort_be = make_valid_json();
+    ort_be.replace(ort_be.find(R"("fake")"), 6, R"("onnxruntime")");
+    EXPECT_FALSE(load_runtime_config_from_string(ort_be).ok);
+  }
+
+  // RTSP enabled fails loudly.
+  {
+    std::string rtsp_on = make_valid_json();
+    rtsp_on.replace(rtsp_on.find(R"("enabled": false)"), 16, R"("enabled": true)");
+    EXPECT_FALSE(load_runtime_config_from_string(rtsp_on).ok);
+  }
+
+  // Undersized buffer_pool_size (< q1_cap + q2_cap + 3 = 11) fails loudly.
+  {
+    std::string small_pool = make_valid_json();
+    small_pool.replace(small_pool.find(R"("buffer_pool_size": 16)"), 22, R"("buffer_pool_size": 8)");
+    const auto res = load_runtime_config_from_string(small_pool);
+    EXPECT_FALSE(res.ok);
+    EXPECT_NE(res.error.find("undersized"), std::string::npos);
+  }
+}
+
+}  // namespace edgealpr::io::testing

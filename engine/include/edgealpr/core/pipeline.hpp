@@ -3,13 +3,16 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
 
 #include "edgealpr/core/bounded_spsc_queue.hpp"
 #include "edgealpr/core/frame_buffer_pool.hpp"
+#include "edgealpr/core/metrics.hpp"
 #include "edgealpr/core/result_pool.hpp"
+#include "edgealpr/core/thread_pinning.hpp"
 #include "inference_backend.hpp"
 #include "messages.hpp"
 
@@ -51,7 +54,7 @@ class IResultSink {
   virtual void flush() noexcept = 0;
 };
 
-/// Core-only configuration struct (zero nlohmann/json dependency) per data-model.md §2.7.
+/// Core-only configuration struct (zero JSON dependency) per data-model.md §2.7.
 struct PipelineOptions {
   std::uint32_t width = 640;
   std::uint32_t height = 480;
@@ -108,7 +111,8 @@ class Pipeline {
   Pipeline(Pipeline&&) = delete;
   Pipeline& operator=(Pipeline&&) = delete;
 
-  /// Launches T3, T2, and T1. Must be called at most once.
+  /// Launches T3, T2, and T1 and enforces CPU pinning handshake if enabled.
+  /// Throws PinningError after cleanly joining started threads if pinning fails.
   void start();
 
   /// Idempotent graceful shutdown: stops T1, drains/joins T2, drains/joins T3,
@@ -116,12 +120,16 @@ class Pipeline {
   void stop();
 
   [[nodiscard]] PipelineCountersSnapshot snapshot() const;
+
+  /// Returns full latency histograms and accounting metrics. Call after stop().
+  [[nodiscard]] PipelineMetrics collect_metrics() const;
+
   [[nodiscard]] const PipelineOptions& options() const noexcept;
 
  private:
-  void run_capture();
-  void run_inference();
-  void run_output();
+  void run_capture(std::promise<int>* pin_promise);
+  void run_inference(std::promise<int>* pin_promise);
+  void run_output(std::promise<int>* pin_promise);
 
   void decode_outputs(const inference::TensorViewSet& outputs,
                       pipeline::DetectionResult& out) const noexcept;
@@ -147,6 +155,13 @@ class Pipeline {
   std::atomic<std::uint64_t> dropped_infer_error_{0};
   std::atomic<std::uint64_t> dropped_output_error_{0};
   std::atomic<std::uint64_t> dropped_shutdown_{0};
+
+  // Single-writer histograms: T1 owns stage1_hist_, T2 owns stage2_hist_,
+  // T3 owns stage3_hist_ and e2e_hist_. Read on main thread only after stop() joins.
+  LatencyHistogram stage1_hist_{};
+  LatencyHistogram stage2_hist_{};
+  LatencyHistogram stage3_hist_{};
+  LatencyHistogram e2e_hist_{};
 
   std::thread t1_capture_{};
   std::thread t2_inference_{};

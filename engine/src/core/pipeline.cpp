@@ -1,7 +1,7 @@
 #include "edgealpr/core/pipeline.hpp"
 
 #include <algorithm>
-#include <cstring>
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -32,6 +32,19 @@ void validate_options(const PipelineOptions& opts,
   if (!source || !backend || !sink) {
     throw std::invalid_argument("Pipeline source, backend, and sink must be non-null");
   }
+  if (opts.pin_threads) {
+    std::string pin_err;
+    if (!validate_pipeline_cpu_cores(
+            opts.capture_core, opts.inference_core, opts.output_core, &pin_err)) {
+      throw PinningError(pin_err);
+    }
+  }
+}
+
+std::int64_t steady_now_ns() noexcept {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 }  // namespace
@@ -62,10 +75,31 @@ void Pipeline::start() {
     throw std::logic_error("Pipeline::start() called more than once");
   }
 
+  std::promise<int> p1;
+  std::promise<int> p2;
+  std::promise<int> p3;
+  std::future<int> f1 = p1.get_future();
+  std::future<int> f2 = p2.get_future();
+  std::future<int> f3 = p3.get_future();
+
   // Spawn downstream consumers before upstream producer.
-  t3_output_ = std::thread(&Pipeline::run_output, this);
-  t2_inference_ = std::thread(&Pipeline::run_inference, this);
-  t1_capture_ = std::thread(&Pipeline::run_capture, this);
+  t3_output_ = std::thread(&Pipeline::run_output, this, &p3);
+  t2_inference_ = std::thread(&Pipeline::run_inference, this, &p2);
+  t1_capture_ = std::thread(&Pipeline::run_capture, this, &p1);
+
+  const int rc3 = f3.get();
+  const int rc2 = f2.get();
+  const int rc1 = f1.get();
+  if (rc1 != 0 || rc2 != 0 || rc3 != 0) {
+    stop();
+    if (rc1 != 0) {
+      throw PinningError(describe_pin_error("capture", options_.capture_core, rc1));
+    }
+    if (rc2 != 0) {
+      throw PinningError(describe_pin_error("detector/inference", options_.inference_core, rc2));
+    }
+    throw PinningError(describe_pin_error("logger/output", options_.output_core, rc3));
+  }
 }
 
 void Pipeline::stop() {
@@ -113,7 +147,18 @@ void Pipeline::stop() {
   sink_->flush();
 }
 
-void Pipeline::run_capture() {
+void Pipeline::run_capture(std::promise<int>* pin_promise) {
+  int pin_rc = 0;
+  if (options_.pin_threads) {
+    pin_rc = pin_current_thread_to_core(options_.capture_core);
+  }
+  if (pin_promise != nullptr) {
+    pin_promise->set_value(pin_rc);
+  }
+  if (pin_rc != 0) {
+    return;
+  }
+
   while (!stop_capture_.load(std::memory_order_acquire)) {
     pipeline::Frame frame{};
     const FrameProduceStatus status = source_->produce(frame_pool_, stop_capture_, frame);
@@ -126,14 +171,27 @@ void Pipeline::run_capture() {
       continue;
     }
 
+    const std::int64_t capture_ts = frame.capture_ts_monotonic_ns;
     frames_produced_.fetch_add(1, std::memory_order_relaxed);
     if (auto evicted = q1_.push_drop_oldest(frame)) {
       frame_pool_.release(evicted->buffer);
     }
+    stage1_hist_.record_ns(steady_now_ns() - capture_ts);
   }
 }
 
-void Pipeline::run_inference() {
+void Pipeline::run_inference(std::promise<int>* pin_promise) {
+  int pin_rc = 0;
+  if (options_.pin_threads) {
+    pin_rc = pin_current_thread_to_core(options_.inference_core);
+  }
+  if (pin_promise != nullptr) {
+    pin_promise->set_value(pin_rc);
+  }
+  if (pin_rc != 0) {
+    return;
+  }
+
   const inference::Shape expected_shape = backend_->input_shape();
   const std::size_t payload_bytes = FrameBufferPool::compute_frame_bytes(
       options_.width, options_.height, options_.pixel_format);
@@ -150,6 +208,7 @@ void Pipeline::run_inference() {
       break;
     }
 
+    const std::int64_t t2_start_ns = steady_now_ns();
     const inference::TensorView input_view{
         frame_opt->buffer.data,
         payload_bytes,
@@ -162,6 +221,7 @@ void Pipeline::run_inference() {
     if (!infer_res.ok()) {
       frame_pool_.release(frame_opt->buffer);
       dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
+      stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
       continue;
     }
 
@@ -169,6 +229,7 @@ void Pipeline::run_inference() {
     if (!res_opt.has_value()) {
       frame_pool_.release(frame_opt->buffer);
       dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
+      stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
       continue;
     }
 
@@ -183,24 +244,41 @@ void Pipeline::run_inference() {
       frame_pool_.release(evicted->frame);
       result_pool_.release(std::move(*evicted));
     }
+    stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
   }
 }
 
-void Pipeline::run_output() {
+void Pipeline::run_output(std::promise<int>* pin_promise) {
+  int pin_rc = 0;
+  if (options_.pin_threads) {
+    pin_rc = pin_current_thread_to_core(options_.output_core);
+  }
+  if (pin_promise != nullptr) {
+    pin_promise->set_value(pin_rc);
+  }
+  if (pin_rc != 0) {
+    return;
+  }
+
   while (true) {
     auto res_opt = q2_.pop_wait();
     if (!res_opt.has_value()) {
       break;
     }
 
+    const std::int64_t t3_start_ns = steady_now_ns();
+    const std::int64_t capture_ts = res_opt->capture_ts_monotonic_ns;
     const bool write_ok = sink_->write_result(
         *res_opt, options_.model_package_version, options_.backend_name);
 
     frame_pool_.release(res_opt->frame);
     result_pool_.release(std::move(*res_opt));
 
+    const std::int64_t t3_end_ns = steady_now_ns();
+    stage3_hist_.record_ns(t3_end_ns - t3_start_ns);
     if (write_ok) {
       frames_processed_.fetch_add(1, std::memory_order_relaxed);
+      e2e_hist_.record_ns(t3_end_ns - capture_ts);
     } else {
       dropped_output_error_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -285,6 +363,28 @@ PipelineCountersSnapshot Pipeline::snapshot() const {
   snap.pool_in_use = frame_pool_.in_use_count();
   snap.result_pool_in_use = result_pool_.in_use_count();
   return snap;
+}
+
+PipelineMetrics Pipeline::collect_metrics() const {
+  const auto snap = snapshot();
+  PipelineMetrics metrics{};
+  metrics.stage1_capture = stage1_hist_;
+  metrics.stage2_inference = stage2_hist_;
+  metrics.stage3_output = stage3_hist_;
+  metrics.end_to_end = e2e_hist_;
+  metrics.frames_produced = snap.frames_produced;
+  metrics.frames_processed = snap.frames_processed;
+  metrics.dropped_pool_exhausted = snap.dropped_pool_exhausted;
+  metrics.dropped_q1_overflow = snap.dropped_q1_overflow;
+  metrics.dropped_infer_error = snap.dropped_infer_error;
+  metrics.dropped_q2_overflow = snap.dropped_q2_overflow;
+  metrics.dropped_output_error = snap.dropped_output_error;
+  metrics.dropped_shutdown = snap.dropped_shutdown;
+  metrics.pool_capacity = snap.pool_capacity;
+  metrics.pool_in_use_at_shutdown = snap.pool_in_use;
+  metrics.q1 = snap.q1;
+  metrics.q2 = snap.q2;
+  return metrics;
 }
 
 const PipelineOptions& Pipeline::options() const noexcept {
