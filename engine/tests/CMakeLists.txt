@@ -146,6 +146,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/test_inference_backend_confor
   target_link_libraries(test_inference_backend_conformance
     PRIVATE
       edgealpr_backends
+      ${CMAKE_DL_LIBS}
       GTest::gtest_main
       edgealpr_warnings
   )
@@ -208,6 +209,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_
   if(EDGEALPR_GOLDEN_FIXTURE_DIR)
     target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
       EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
+  if(TARGET edgealpr_engine)
+    target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
+      EDGEALPR_ENGINE_BIN="$<TARGET_FILE:edgealpr_engine>"
     )
   endif()
   target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE

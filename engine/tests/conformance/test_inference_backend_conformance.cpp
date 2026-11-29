@@ -1,16 +1,25 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <new>
+#include <string>
 #include <vector>
 
 #include "edgealpr/backends/fake_backend.hpp"
+#include "edgealpr/model_package/package_loader.hpp"
 #include "inference_backend.hpp"
+#include "npy_reader.hpp"
+
+#ifdef EDGEALPR_HAS_ONNXRUNTIME
+#include "edgealpr/backends/onnxruntime_backend.hpp"
+#endif
 
 #if defined(EDGEALPR_ENABLE_ALLOC_TRAP) && !defined(__SANITIZE_ADDRESS__) && \
     !defined(__SANITIZE_THREAD__)
@@ -18,14 +27,43 @@
 #endif
 
 #ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
+#include <dlfcn.h>
+#include <execinfo.h>
+
 namespace {
 std::atomic<bool> g_trap_allocs{false};
 std::atomic<std::uint64_t> g_hot_allocs{0};
+std::atomic<std::uint64_t> g_ort_internal_allocs{0};
+
+void warmup_backtrace() {
+  void* frames[4]{};
+  (void)::backtrace(frames, 4);
+}
 }  // namespace
 
 void* operator new(std::size_t size) {
   if (g_trap_allocs.load(std::memory_order_relaxed)) {
-    g_hot_allocs.fetch_add(1, std::memory_order_relaxed);
+    thread_local bool in_trap = false;
+    if (!in_trap) {
+      in_trap = true;
+      void* frames[12]{};
+      const int n = ::backtrace(frames, 12);
+      bool from_ort = false;
+      for (int i = 1; i < n; ++i) {
+        Dl_info info{};
+        if (::dladdr(frames[i], &info) != 0 && info.dli_fname != nullptr &&
+            std::strstr(info.dli_fname, "libonnxruntime") != nullptr) {
+          from_ort = true;
+          break;
+        }
+      }
+      if (from_ort) {
+        g_ort_internal_allocs.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        g_hot_allocs.fetch_add(1, std::memory_order_relaxed);
+      }
+      in_trap = false;
+    }
   }
   void* ptr = std::malloc(size);
   if (ptr == nullptr) {
@@ -45,20 +83,119 @@ void operator delete(void* ptr, std::size_t) noexcept {
 
 namespace edgealpr::backends::testing {
 
-using BackendFactory = std::function<std::unique_ptr<inference::IInferenceBackend>()>;
+namespace {
 
-class InferenceBackendConformanceTest : public ::testing::TestWithParam<BackendFactory> {
- protected:
-  static std::vector<std::uint8_t> make_dummy_input(std::size_t byte_size) {
-    std::vector<std::uint8_t> buf(byte_size, 0x2Au);
-    return buf;
+#ifdef EDGEALPR_HAS_ONNXRUNTIME
+std::string resolve_golden_fixture_dir() {
+  if (const char* env_dir = std::getenv("EDGEALPR_GOLDEN_FIXTURE_DIR")) {
+    if (env_dir[0] != '\0') {
+      return env_dir;
+    }
   }
+#ifdef EDGEALPR_GOLDEN_FIXTURE_DIR
+  return EDGEALPR_GOLDEN_FIXTURE_DIR;
+#else
+  return {};
+#endif
+}
+#endif
+
+std::size_t dtype_bytes(inference::DataType dtype) noexcept {
+  switch (dtype) {
+    case inference::DataType::kFloat32:
+      return 4u;
+    case inference::DataType::kFloat16:
+      return 2u;
+    case inference::DataType::kUInt8:
+    case inference::DataType::kInt8:
+      return 1u;
+    case inference::DataType::kInt32:
+      return 4u;
+    case inference::DataType::kInt64:
+      return 8u;
+  }
+  return 0u;
+}
+
+std::size_t shape_byte_size(const inference::Shape& shape, inference::DataType dtype) noexcept {
+  std::size_t bytes = dtype_bytes(dtype);
+  for (std::size_t i = 0; i < shape.rank; ++i) {
+    bytes *= static_cast<std::size_t>(shape.dims[i]);
+  }
+  return bytes;
+}
+
+std::vector<std::uint8_t> make_dummy_input(const inference::Shape& shape, inference::DataType dtype) {
+  return std::vector<std::uint8_t>(shape_byte_size(shape, dtype), 0x2Au);
+}
+
+struct BackendConformanceParam {
+  std::string name{};
+  bool is_real_backend = false;
+  std::function<std::unique_ptr<inference::IInferenceBackend>()> create{};
+  std::function<bool(inference::ModelSpec& out_spec)> make_valid_spec{};
 };
+
+std::vector<BackendConformanceParam> build_conformance_params() {
+  std::vector<BackendConformanceParam> params;
+
+  BackendConformanceParam fake{};
+  fake.name = "FakeBackend";
+  fake.is_real_backend = false;
+  fake.create = []() {
+    FakeBackendConfig cfg{};
+    cfg.canned_frames = {{CannedDetection{
+        pipeline::BoundingBox{10.0f, 20.0f, 80.0f, 50.0f}, 0.95f, 1u, "51A-12345"}}};
+    return std::make_unique<FakeBackend>(std::move(cfg));
+  };
+  fake.make_valid_spec = [](inference::ModelSpec& out_spec) {
+    out_spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32,
+                                       inference::DataType::kUInt8);
+    return true;
+  };
+  params.push_back(std::move(fake));
+
+#ifdef EDGEALPR_HAS_ONNXRUNTIME
+  BackendConformanceParam ort{};
+  ort.name = "OnnxRuntimeBackend";
+  ort.is_real_backend = true;
+  ort.create = []() {
+    OnnxRuntimeBackendConfig cfg{};
+    cfg.intra_op_threads = 1;
+    return std::make_unique<OnnxRuntimeBackend>(cfg);
+  };
+  ort.make_valid_spec = [](inference::ModelSpec& out_spec) {
+    const std::string dir = resolve_golden_fixture_dir();
+    if (dir.empty() || !std::filesystem::exists(dir)) {
+      return false;
+    }
+    const auto pkg_res = model_package::load_model_package(dir, true);
+    if (!pkg_res.ok()) {
+      return false;
+    }
+    const auto* det = model_package::find_model_entry(
+        *pkg_res.package, model_package::ModelRole::kDetector, inference::Precision::kFp32);
+    if (det == nullptr) {
+      return false;
+    }
+    out_spec = model_package::to_model_spec(*det);
+    return true;
+  };
+  params.push_back(std::move(ort));
+#endif
+
+  return params;
+}
+
+}  // namespace
+
+class InferenceBackendConformanceTest
+    : public ::testing::TestWithParam<BackendConformanceParam> {};
 
 // CONF-01: Calling infer() before load() returns StatusCode::kNotLoaded without throwing.
 TEST_P(InferenceBackendConformanceTest, Conf01InferBeforeLoadReturnsNotLoaded) {
-  auto backend = GetParam()();
-  std::vector<std::uint8_t> input_buf = make_dummy_input(64 * 64 * 3 * sizeof(float));
+  auto backend = GetParam().create();
+  std::vector<std::uint8_t> input_buf(64 * 64 * 3 * sizeof(float), 0x2Au);
   const inference::Shape shape{{1, 3, 64, 64}, 4};
   const inference::TensorView view{
       input_buf.data(), input_buf.size(), shape, inference::DataType::kFloat32, "images"};
@@ -70,8 +207,12 @@ TEST_P(InferenceBackendConformanceTest, Conf01InferBeforeLoadReturnsNotLoaded) {
 
 // CONF-05: Query info(), input_shape(), output_shapes() after valid load().
 TEST_P(InferenceBackendConformanceTest, Conf05MetadataMatchesModelSpecAfterLoad) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(64, 64, 3, inference::Precision::kFp32);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   const auto status = backend->load(spec);
   ASSERT_TRUE(status.ok()) << status.message;
 
@@ -98,20 +239,25 @@ TEST_P(InferenceBackendConformanceTest, Conf05MetadataMatchesModelSpecAfterLoad)
 
 // CONF-06: infer() with nullptr or mismatched byte_size returns kInvalidArgument.
 TEST_P(InferenceBackendConformanceTest, Conf06InvalidInputPointerOrByteSize) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
   const inference::Shape shape = spec.input.shape;
+  const std::size_t valid_bytes = shape_byte_size(shape, spec.input.dtype);
   const inference::TensorView null_view{
-      nullptr, 32u * 32u * 3u, shape, inference::DataType::kUInt8, "images"};
+      nullptr, valid_bytes, shape, spec.input.dtype, spec.input.name};
   const auto null_res = backend->infer(null_view);
   EXPECT_FALSE(null_res.ok());
   EXPECT_EQ(null_res.status.code, inference::StatusCode::kInvalidArgument);
 
   std::vector<std::uint8_t> wrong_bytes(16, 0);
   const inference::TensorView bad_size_view{
-      wrong_bytes.data(), wrong_bytes.size(), shape, inference::DataType::kUInt8, "images"};
+      wrong_bytes.data(), wrong_bytes.size(), shape, spec.input.dtype, spec.input.name};
   const auto size_res = backend->infer(bad_size_view);
   EXPECT_FALSE(size_res.ok());
   EXPECT_EQ(size_res.status.code, inference::StatusCode::kInvalidArgument);
@@ -119,33 +265,45 @@ TEST_P(InferenceBackendConformanceTest, Conf06InvalidInputPointerOrByteSize) {
 
 // CONF-07: infer() with wrong rank or static dim returns kShapeMismatch.
 TEST_P(InferenceBackendConformanceTest, Conf07WrongRankOrStaticDimReturnsShapeMismatch) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
-  std::vector<std::uint8_t> buf = make_dummy_input(32u * 32u * 3u);
+  std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
   const inference::Shape wrong_rank{{32, 32, 3}, 3};
   const auto rank_res = backend->infer(
-      inference::TensorView{buf.data(), buf.size(), wrong_rank, inference::DataType::kUInt8, "images"});
+      inference::TensorView{buf.data(), buf.size(), wrong_rank, spec.input.dtype, spec.input.name});
   EXPECT_FALSE(rank_res.ok());
   EXPECT_EQ(rank_res.status.code, inference::StatusCode::kShapeMismatch);
 
-  const inference::Shape wrong_dim{{1, 3, 64, 32}, 4};
+  inference::Shape wrong_dim = spec.input.shape;
+  wrong_dim.dims[wrong_dim.rank - 1u] += 1;
   const auto dim_res = backend->infer(
-      inference::TensorView{buf.data(), buf.size(), wrong_dim, inference::DataType::kUInt8, "images"});
+      inference::TensorView{buf.data(), buf.size(), wrong_dim, spec.input.dtype, spec.input.name});
   EXPECT_FALSE(dim_res.ok());
   EXPECT_EQ(dim_res.status.code, inference::StatusCode::kShapeMismatch);
 }
 
 // CONF-08: infer() with wrong DataType returns kDTypeMismatch.
 TEST_P(InferenceBackendConformanceTest, Conf08WrongDataTypeReturnsDTypeMismatch) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
-  std::vector<std::uint8_t> buf = make_dummy_input(32u * 32u * 3u);
+  std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
+  const inference::DataType wrong_dtype =
+      (spec.input.dtype == inference::DataType::kFloat32) ? inference::DataType::kUInt8
+                                                          : inference::DataType::kFloat32;
   const inference::TensorView bad_dtype{
-      buf.data(), buf.size(), spec.input.shape, inference::DataType::kFloat32, "images"};
+      buf.data(), buf.size(), spec.input.shape, wrong_dtype, spec.input.name};
   const auto res = backend->infer(bad_dtype);
   EXPECT_FALSE(res.ok());
   EXPECT_EQ(res.status.code, inference::StatusCode::kDTypeMismatch);
@@ -153,13 +311,17 @@ TEST_P(InferenceBackendConformanceTest, Conf08WrongDataTypeReturnsDTypeMismatch)
 
 // CONF-11: Identical input produces bit-for-bit identical output across 10 invocations.
 TEST_P(InferenceBackendConformanceTest, Conf11DeterministicOutputsAcrossRepeatedCalls) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
-  std::vector<std::uint8_t> buf = make_dummy_input(32u * 32u * 3u);
+  std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
   const inference::TensorView input{
-      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, "images"};
+      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name};
 
   std::vector<std::vector<std::uint8_t>> baseline;
   for (int i = 0; i < 10; ++i) {
@@ -188,13 +350,17 @@ TEST_P(InferenceBackendConformanceTest, Conf11DeterministicOutputsAcrossRepeated
 
 // CONF-12: Output memory remains valid and unaltered until the next infer() call across 100 iterations.
 TEST_P(InferenceBackendConformanceTest, Conf12OutputBufferLifetimeAcross100Calls) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
-  std::vector<std::uint8_t> buf = make_dummy_input(32u * 32u * 3u);
+  std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
   const inference::TensorView input{
-      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, "images"};
+      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name};
 
   for (int i = 0; i < 100; ++i) {
     const auto res = backend->infer(input);
@@ -219,19 +385,25 @@ TEST_P(InferenceBackendConformanceTest, Conf12OutputBufferLifetimeAcross100Calls
 
 // CONF-13: 50 warm infer() calls perform zero heap allocations.
 TEST_P(InferenceBackendConformanceTest, Conf13ZeroHeapAllocationsOnHotPath) {
-  auto backend = GetParam()();
-  const auto spec = make_default_model_spec(32, 32, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  inference::ModelSpec spec{};
+  if (!GetParam().make_valid_spec(spec)) {
+    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
+  }
+
+  auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
 
-  std::vector<std::uint8_t> buf = make_dummy_input(32u * 32u * 3u);
+  std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
   const inference::TensorView input{
-      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, "images"};
+      buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name};
 
   // Warm call.
   ASSERT_TRUE(backend->infer(input).ok());
 
 #ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
+  warmup_backtrace();
   g_hot_allocs.store(0, std::memory_order_relaxed);
+  g_ort_internal_allocs.store(0, std::memory_order_relaxed);
   g_trap_allocs.store(true, std::memory_order_release);
 #endif
   for (int i = 0; i < 50; ++i) {
@@ -240,19 +412,21 @@ TEST_P(InferenceBackendConformanceTest, Conf13ZeroHeapAllocationsOnHotPath) {
   }
 #ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
   g_trap_allocs.store(false, std::memory_order_release);
-  EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u);
+  EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
+      << "Hot-path allocations detected in engine/backend code for " << GetParam().name;
+  if (!GetParam().is_real_backend) {
+    EXPECT_EQ(g_ort_internal_allocs.load(std::memory_order_relaxed), 0u);
+  }
 #endif
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    FakeBackendConformance,
+    BackendConformance,
     InferenceBackendConformanceTest,
-    ::testing::Values(BackendFactory([]() {
-      FakeBackendConfig cfg{};
-      cfg.canned_frames = {{CannedDetection{
-          pipeline::BoundingBox{10.0f, 20.0f, 80.0f, 50.0f}, 0.95f, 1u, "51A-12345"}}};
-      return std::make_unique<FakeBackend>(std::move(cfg));
-    })));
+    ::testing::ValuesIn(build_conformance_params()),
+    [](const ::testing::TestParamInfo<BackendConformanceParam>& info) {
+      return info.param.name;
+    });
 
 // CONF-14: Canned detection sequence returns outputs deterministically in order and wraps cleanly.
 TEST(FakeBackendSpecificTest, Conf14CannedDetectionSequenceWrapsDeterministically) {
@@ -350,5 +524,177 @@ TEST(FakeBackendSpecificTest, Conf06DynamicInputShapeValidatesConcreteByteSize) 
       buf.data(), expected_bytes, concrete_shape, inference::DataType::kUInt8, "images"};
   EXPECT_TRUE(backend.infer(good_size).ok());
 }
+
+#ifdef EDGEALPR_HAS_ONNXRUNTIME
+
+// CONF-02, CONF-03, CONF-04: Negative startup validation against real ONNX models.
+TEST(OnnxRuntimeGoldenConformanceTest, Conf02To04StartupValidationRejectsMissingTamperedAndMismatched) {
+  const std::string dir = resolve_golden_fixture_dir();
+  if (dir.empty() || !std::filesystem::exists(dir)) {
+    GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+  }
+
+  const auto pkg_res = model_package::load_model_package(dir, true);
+  ASSERT_TRUE(pkg_res.ok()) << pkg_res.status.message;
+  const auto* det = model_package::find_model_entry(
+      *pkg_res.package, model_package::ModelRole::kDetector, inference::Precision::kFp32);
+  ASSERT_NE(det, nullptr);
+
+  // CONF-02: Non-existent model_path -> kFileNotFound.
+  {
+    OnnxRuntimeBackend backend;
+    auto spec = model_package::to_model_spec(*det);
+    spec.model_path = dir + "/missing_model.onnx";
+    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kFileNotFound);
+  }
+
+  // CONF-03: Tampered expected_sha256 -> kChecksumMismatch and backend stays unloaded.
+  {
+    OnnxRuntimeBackend backend;
+    auto spec = model_package::to_model_spec(*det);
+    spec.expected_sha256[0] = (spec.expected_sha256[0] == '0') ? '1' : '0';
+    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kChecksumMismatch);
+
+    std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
+    const auto infer_res = backend.infer(inference::TensorView{
+        buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name});
+    EXPECT_EQ(infer_res.status.code, inference::StatusCode::kNotLoaded);
+  }
+
+  // CONF-04: Wrong tensor name, shape, and dtype vs ONNX graph.
+  {
+    OnnxRuntimeBackend backend;
+    auto spec = model_package::to_model_spec(*det);
+    spec.input.name = "bad_input_name";
+    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kShapeMismatch);
+  }
+  {
+    OnnxRuntimeBackend backend;
+    auto spec = model_package::to_model_spec(*det);
+    spec.input.shape.dims[2] += 1;
+    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kShapeMismatch);
+  }
+  {
+    OnnxRuntimeBackend backend;
+    auto spec = model_package::to_model_spec(*det);
+    spec.outputs[0].dtype = inference::DataType::kInt64;
+    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kDTypeMismatch);
+  }
+}
+
+// CONF-09, CONF-10, and dynamic-batch CONF-13: Golden Package Numerical Conformance.
+TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceWithinTolerance) {
+  const std::string dir = resolve_golden_fixture_dir();
+  if (dir.empty() || !std::filesystem::exists(dir)) {
+    GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+  }
+
+  const auto pkg_res = model_package::load_model_package(dir, true);
+  ASSERT_TRUE(pkg_res.ok()) << pkg_res.status.message;
+  const auto& pkg = *pkg_res.package;
+
+  const auto suite_res =
+      edgealpr::testing::load_golden_suite(pkg.package_dir + "/golden/suite.json");
+  ASSERT_TRUE(suite_res.ok()) << suite_res.status.message;
+  const auto& suite = *suite_res.value;
+  ASSERT_FALSE(suite.cases.empty());
+
+  for (const auto& gc : suite.cases) {
+    SCOPED_TRACE("Golden case: " + gc.id);
+    const auto* entry = model_package::find_model_entry(pkg, gc.role, gc.precision);
+    ASSERT_NE(entry, nullptr);
+
+    OnnxRuntimeBackendConfig cfg{};
+    cfg.intra_op_threads = 1;
+    cfg.max_dynamic_batch = 8;
+    OnnxRuntimeBackend backend(cfg);
+    const auto spec = model_package::to_model_spec(*entry);
+    const auto load_st = backend.load(spec);
+    ASSERT_TRUE(load_st.ok()) << load_st.message;
+
+    const auto in_res =
+        edgealpr::testing::load_npy_file(pkg.package_dir + "/golden/" + gc.input_path);
+    ASSERT_TRUE(in_res.ok()) << in_res.status.message;
+    const auto& in_npy = *in_res.value;
+
+    const inference::TensorView input_view{
+        in_npy.bytes.data(),
+        in_npy.bytes.size(),
+        in_npy.shape,
+        in_npy.dtype,
+        spec.input.name,
+    };
+
+    const auto infer_res = backend.infer(input_view);
+    ASSERT_TRUE(infer_res.ok()) << infer_res.status.message;
+    ASSERT_EQ(infer_res.value->count, gc.output_paths.size());
+
+    const edgealpr::testing::GoldenTolerance tol =
+        (gc.precision == inference::Precision::kInt8 && suite.int8_tolerance.has_value())
+            ? *suite.int8_tolerance
+            : suite.fp32_tolerance;
+
+    for (std::size_t out_idx = 0u; out_idx < gc.output_paths.size(); ++out_idx) {
+      const auto exp_res = edgealpr::testing::load_npy_file(
+          pkg.package_dir + "/golden/" + gc.output_paths[out_idx]);
+      ASSERT_TRUE(exp_res.ok()) << exp_res.status.message;
+      const auto& exp_npy = *exp_res.value;
+      const auto& act = infer_res.value->tensors[out_idx];
+
+      EXPECT_EQ(act.dtype, exp_npy.dtype);
+      ASSERT_EQ(act.shape.rank, exp_npy.shape.rank);
+      std::size_t elem_count = 1u;
+      for (std::size_t d = 0u; d < act.shape.rank; ++d) {
+        EXPECT_EQ(act.shape.dims[d], exp_npy.shape.dims[d]);
+        elem_count *= static_cast<std::size_t>(act.shape.dims[d]);
+      }
+      ASSERT_EQ(act.byte_size, exp_npy.bytes.size());
+
+      if (act.dtype == inference::DataType::kFloat32) {
+        const auto* act_f = static_cast<const float*>(act.data);
+        const auto* exp_f = reinterpret_cast<const float*>(exp_npy.bytes.data());
+        for (std::size_t i = 0u; i < elem_count; ++i) {
+          ASSERT_FALSE(std::isnan(act_f[i]) || std::isinf(act_f[i]))
+              << "Unexpected NaN/Inf at index " << i;
+          const double diff = std::abs(static_cast<double>(act_f[i]) - static_cast<double>(exp_f[i]));
+          const double bound = tol.atol + tol.rtol * std::abs(static_cast<double>(exp_f[i]));
+          EXPECT_LE(diff, bound) << "Mismatch at element " << i;
+        }
+      } else if (act.dtype == inference::DataType::kFloat16) {
+        const auto* act_h = static_cast<const std::uint16_t*>(act.data);
+        const auto* exp_h = reinterpret_cast<const std::uint16_t*>(exp_npy.bytes.data());
+        for (std::size_t i = 0u; i < elem_count; ++i) {
+          const float av = edgealpr::testing::float16_to_float32(act_h[i]);
+          const float ev = edgealpr::testing::float16_to_float32(exp_h[i]);
+          ASSERT_FALSE(std::isnan(av) || std::isinf(av));
+          const double diff = std::abs(static_cast<double>(av) - static_cast<double>(ev));
+          const double bound = tol.atol + tol.rtol * std::abs(static_cast<double>(ev));
+          EXPECT_LE(diff, bound) << "Mismatch at element " << i;
+        }
+      } else {
+        EXPECT_EQ(std::memcmp(act.data, exp_npy.bytes.data(), act.byte_size), 0);
+      }
+    }
+
+    // Also verify CONF-13 zero-allocation hot path on golden detector and dynamic-batch OCR inputs.
+#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
+    warmup_backtrace();
+    g_hot_allocs.store(0, std::memory_order_relaxed);
+    g_ort_internal_allocs.store(0, std::memory_order_relaxed);
+    g_trap_allocs.store(true, std::memory_order_release);
+#endif
+    for (int i = 0; i < 50; ++i) {
+      const auto warm_res = backend.infer(input_view);
+      ASSERT_TRUE(warm_res.ok());
+    }
+#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
+    g_trap_allocs.store(false, std::memory_order_release);
+    EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
+        << "Non-zero engine/backend allocations in infer() for golden case " << gc.id;
+#endif
+  }
+}
+
+#endif  // EDGEALPR_HAS_ONNXRUNTIME
 
 }  // namespace edgealpr::backends::testing

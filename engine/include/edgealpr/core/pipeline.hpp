@@ -54,6 +54,18 @@ class IResultSink {
   virtual void flush() noexcept = 0;
 };
 
+/// Abstract Stage 2 frame processor owned exclusively by Thread 2 (inference).
+/// Keeps Pipeline independent of concrete vision/model-package modules.
+class IFrameProcessor {
+ public:
+  virtual ~IFrameProcessor() = default;
+
+  /// Runs inference/postprocessing on `frame` and populates `out` without throwing
+  /// or allocating on the hot path. Returns false if inference failed.
+  virtual bool process(const pipeline::Frame& frame,
+                       pipeline::DetectionResult& out) noexcept = 0;
+};
+
 /// Core-only configuration struct (zero JSON dependency) per data-model.md §2.7.
 struct PipelineOptions {
   std::uint32_t width = 640;
@@ -104,6 +116,10 @@ class Pipeline {
            std::unique_ptr<IFrameSource> source,
            std::unique_ptr<inference::IInferenceBackend> backend,
            std::unique_ptr<IResultSink> sink);
+  Pipeline(PipelineOptions options,
+           std::unique_ptr<IFrameSource> source,
+           std::unique_ptr<IFrameProcessor> processor,
+           std::unique_ptr<IResultSink> sink);
   ~Pipeline();
 
   Pipeline(const Pipeline&) = delete;
@@ -137,6 +153,7 @@ class Pipeline {
   PipelineOptions options_;
   std::unique_ptr<IFrameSource> source_;
   std::unique_ptr<inference::IInferenceBackend> backend_;
+  std::unique_ptr<IFrameProcessor> processor_;
   std::unique_ptr<IResultSink> sink_;
 
   FrameBufferPool frame_pool_;

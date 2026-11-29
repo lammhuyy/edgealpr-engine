@@ -106,6 +106,7 @@ foreach(_vis_src IN ITEMS
   src/vision/preprocess.cpp
   src/vision/detector_postprocess.cpp
   src/vision/ocr_postprocess.cpp
+  src/vision/alpr_inference_stage.cpp
 )
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_vis_src}")
     list(APPEND EDGEALPR_VISION_SOURCES "${_vis_src}")
@@ -120,6 +121,7 @@ if(EDGEALPR_VISION_SOURCES AND TARGET edgealpr_model_package)
   target_link_libraries(edgealpr_vision
     PUBLIC
       edgealpr_contracts
+      edgealpr_core
       edgealpr_model_package
     PRIVATE
       edgealpr_warnings

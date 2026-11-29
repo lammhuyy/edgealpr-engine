@@ -15,6 +15,7 @@ constexpr std::size_t kPlateSlotBytes = 16;
 void validate_options(const PipelineOptions& opts,
                       const std::unique_ptr<IFrameSource>& source,
                       const std::unique_ptr<inference::IInferenceBackend>& backend,
+                      const std::unique_ptr<IFrameProcessor>& processor,
                       const std::unique_ptr<IResultSink>& sink) {
   if (opts.width == 0 || opts.height == 0) {
     throw std::invalid_argument("Pipeline width and height must be >= 1");
@@ -29,8 +30,8 @@ void validate_options(const PipelineOptions& opts,
   if (opts.buffer_pool_size < min_pool_size) {
     throw std::invalid_argument("Pipeline buffer_pool_size must be >= q1_capacity + q2_capacity + 3");
   }
-  if (!source || !backend || !sink) {
-    throw std::invalid_argument("Pipeline source, backend, and sink must be non-null");
+  if (!source || (!backend && !processor) || !sink) {
+    throw std::invalid_argument("Pipeline source, backend/processor, and sink must be non-null");
   }
   if (opts.pin_threads) {
     std::string pin_err;
@@ -53,9 +54,27 @@ Pipeline::Pipeline(PipelineOptions options,
                    std::unique_ptr<IFrameSource> source,
                    std::unique_ptr<inference::IInferenceBackend> backend,
                    std::unique_ptr<IResultSink> sink)
-    : options_((validate_options(options, source, backend, sink), std::move(options))),
+    : options_((validate_options(options, source, backend, nullptr, sink), std::move(options))),
       source_(std::move(source)),
       backend_(std::move(backend)),
+      processor_(nullptr),
+      sink_(std::move(sink)),
+      frame_pool_(options_.buffer_pool_size,
+                  options_.width,
+                  options_.height,
+                  options_.pixel_format),
+      result_pool_(options_.buffer_pool_size, ResultPool::kDefaultMaxDetectionsPerFrame),
+      q1_(options_.q1_capacity),
+      q2_(options_.q2_capacity) {}
+
+Pipeline::Pipeline(PipelineOptions options,
+                   std::unique_ptr<IFrameSource> source,
+                   std::unique_ptr<IFrameProcessor> processor,
+                   std::unique_ptr<IResultSink> sink)
+    : options_((validate_options(options, source, nullptr, processor, sink), std::move(options))),
+      source_(std::move(source)),
+      backend_(nullptr),
+      processor_(std::move(processor)),
       sink_(std::move(sink)),
       frame_pool_(options_.buffer_pool_size,
                   options_.width,
@@ -192,7 +211,8 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
     return;
   }
 
-  const inference::Shape expected_shape = backend_->input_shape();
+  const inference::Shape expected_shape =
+      backend_ ? backend_->input_shape() : inference::Shape{};
   const std::size_t payload_bytes = FrameBufferPool::compute_frame_bytes(
       options_.width, options_.height, options_.pixel_format);
 
@@ -209,22 +229,6 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
     }
 
     const std::int64_t t2_start_ns = steady_now_ns();
-    const inference::TensorView input_view{
-        frame_opt->buffer.data,
-        payload_bytes,
-        expected_shape,
-        inference::DataType::kUInt8,
-        "images",
-    };
-
-    const auto infer_res = backend_->infer(input_view);
-    if (!infer_res.ok()) {
-      frame_pool_.release(frame_opt->buffer);
-      dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
-      stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
-      continue;
-    }
-
     auto res_opt = result_pool_.acquire();
     if (!res_opt.has_value()) {
       frame_pool_.release(frame_opt->buffer);
@@ -233,11 +237,41 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
       continue;
     }
 
-    res_opt->frame = frame_opt->buffer;
-    res_opt->seq_no = frame_opt->seq_no;
-    res_opt->capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
-    if (infer_res.value.has_value()) {
-      decode_outputs(*infer_res.value, *res_opt);
+    if (processor_ != nullptr) {
+      if (!processor_->process(*frame_opt, *res_opt)) {
+        frame_pool_.release(frame_opt->buffer);
+        result_pool_.release(std::move(*res_opt));
+        dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
+        stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
+        continue;
+      }
+      res_opt->frame = frame_opt->buffer;
+      res_opt->seq_no = frame_opt->seq_no;
+      res_opt->capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
+    } else {
+      const inference::TensorView input_view{
+          frame_opt->buffer.data,
+          payload_bytes,
+          expected_shape,
+          inference::DataType::kUInt8,
+          "images",
+      };
+
+      const auto infer_res = backend_->infer(input_view);
+      if (!infer_res.ok()) {
+        frame_pool_.release(frame_opt->buffer);
+        result_pool_.release(std::move(*res_opt));
+        dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
+        stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
+        continue;
+      }
+
+      res_opt->frame = frame_opt->buffer;
+      res_opt->seq_no = frame_opt->seq_no;
+      res_opt->capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
+      if (infer_res.value.has_value()) {
+        decode_outputs(*infer_res.value, *res_opt);
+      }
     }
 
     if (auto evicted = q2_.push_drop_oldest(std::move(*res_opt))) {
