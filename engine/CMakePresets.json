@@ -63,6 +63,46 @@
         "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
         "EDGEALPR_BUILD_TESTS": "OFF"
       }
+    },
+    {
+      "name": "debug-ort",
+      "displayName": "Debug + ONNX Runtime",
+      "inherits": "debug",
+      "description": "Debug build with ONNX Runtime CPU backend enabled",
+      "binaryDir": "${sourceDir}/build/debug-ort",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
+      }
+    },
+    {
+      "name": "release-ort",
+      "displayName": "Release + ONNX Runtime",
+      "inherits": "release",
+      "description": "Optimized RelWithDebInfo build with ONNX Runtime CPU backend enabled",
+      "binaryDir": "${sourceDir}/build/release-ort",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
+      }
+    },
+    {
+      "name": "asan-ubsan-ort",
+      "displayName": "ASan + UBSan + ONNX Runtime",
+      "inherits": "asan-ubsan",
+      "description": "AddressSanitizer and UndefinedBehaviorSanitizer build with ONNX Runtime enabled",
+      "binaryDir": "${sourceDir}/build/asan-ubsan-ort",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
+      }
+    },
+    {
+      "name": "aarch64-cross-ort",
+      "displayName": "ARM64 (aarch64-linux-gnu) + ONNX Runtime Cross-Compile",
+      "inherits": "aarch64-cross",
+      "description": "Cross-compile preset targeting Raspberry Pi 5 (aarch64) with ONNX Runtime enabled",
+      "binaryDir": "${sourceDir}/build/aarch64-cross-ort",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -85,6 +125,22 @@
     {
       "name": "aarch64-cross",
       "configurePreset": "aarch64-cross"
+    },
+    {
+      "name": "debug-ort",
+      "configurePreset": "debug-ort"
+    },
+    {
+      "name": "release-ort",
+      "configurePreset": "release-ort"
+    },
+    {
+      "name": "asan-ubsan-ort",
+      "configurePreset": "asan-ubsan-ort"
+    },
+    {
+      "name": "aarch64-cross-ort",
+      "configurePreset": "aarch64-cross-ort"
     }
   ],
   "testPresets": [
@@ -112,6 +168,27 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-ort",
+      "configurePreset": "debug-ort",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release-ort",
+      "configurePreset": "release-ort",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan-ubsan-ort",
+      "configurePreset": "asan-ubsan-ort",
       "output": {
         "outputOnFailure": true
       }

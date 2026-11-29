@@ -307,9 +307,8 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
         cfg.backend.type != "fake") {
       return fail("Invalid backend.type '" + cfg.backend.type + "'");
     }
-    if (cfg.backend.type != "fake") {
-      return fail("Unsupported backend.type '" + cfg.backend.type +
-                  "' (skeleton only supports 'fake')");
+    if (cfg.backend.type == "tensorrt") {
+      return fail("Unsupported backend.type 'tensorrt' (TensorRT is out of scope)");
     }
     std::string prec_str;
     if (!get_non_empty_string(be.at("precision"), "backend.precision", prec_str, err)) {

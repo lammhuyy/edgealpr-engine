@@ -16,7 +16,7 @@ edgealpr_add_gtest(test_frame_buffer_pool
   edgealpr_core
 )
 
-# Phase 3-6 test hooks (registered automatically as subsequent phases add test files).
+# Phase 3-6 skeleton test hooks.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_bounded_spsc_queue.cpp")
   edgealpr_add_gtest(test_bounded_spsc_queue
     unit/test_bounded_spsc_queue.cpp
@@ -46,6 +46,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_config.cpp" AND TARGET edgealpr
     unit/test_config.cpp
     edgealpr_io
   )
+  target_compile_definitions(test_config PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+  )
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_jsonl_writer.cpp" AND TARGET edgealpr_io)
@@ -58,14 +61,110 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_jsonl_writer.cpp" AND TARGET ed
   )
 endif()
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/test_inference_backend_conformance.cpp" AND TARGET edgealpr_backends)
-  edgealpr_add_gtest(test_inference_backend_conformance
-    conformance/test_inference_backend_conformance.cpp
-    edgealpr_backends
+# Feature 002: Model Package, Vision, ONNX Runtime Backend, and Golden Conformance tests.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_sha256.cpp" AND TARGET edgealpr_model_package)
+  edgealpr_add_gtest(test_sha256
+    unit/test_sha256.cpp
+    edgealpr_model_package
   )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_model_package_loader.cpp" AND TARGET edgealpr_model_package)
+  edgealpr_add_gtest(test_model_package_loader
+    unit/test_model_package_loader.cpp
+    edgealpr_model_package
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_onnxruntime_backend.cpp" AND TARGET edgealpr_backend_onnxruntime)
+  edgealpr_add_gtest(test_onnxruntime_backend
+    unit/test_onnxruntime_backend.cpp
+    edgealpr_backend_onnxruntime
+    edgealpr_model_package
+  )
+  if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+    target_compile_definitions(test_onnxruntime_backend PRIVATE
+      EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_preprocess.cpp" AND TARGET edgealpr_vision)
+  edgealpr_add_gtest(test_preprocess
+    unit/test_preprocess.cpp
+    edgealpr_vision
+  )
+  target_compile_definitions(test_preprocess PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_detector_postprocess.cpp" AND TARGET edgealpr_vision)
+  edgealpr_add_gtest(test_detector_postprocess
+    unit/test_detector_postprocess.cpp
+    edgealpr_vision
+  )
+  target_compile_definitions(test_detector_postprocess PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_ocr_postprocess.cpp" AND TARGET edgealpr_vision)
+  edgealpr_add_gtest(test_ocr_postprocess
+    unit/test_ocr_postprocess.cpp
+    edgealpr_vision
+  )
+  target_compile_definitions(test_ocr_postprocess PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_npy_reader.cpp"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/npy_reader.cpp")
+  add_executable(test_npy_reader
+    unit/test_npy_reader.cpp
+    conformance/npy_reader.cpp
+  )
+  target_include_directories(test_npy_reader PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/conformance")
+  target_link_libraries(test_npy_reader
+    PRIVATE
+      edgealpr_model_package
+      nlohmann_json::nlohmann_json
+      GTest::gtest_main
+      edgealpr_warnings
+  )
+  gtest_discover_tests(test_npy_reader)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/test_inference_backend_conformance.cpp" AND TARGET edgealpr_backends)
+  set(_conf_sources conformance/test_inference_backend_conformance.cpp)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/npy_reader.cpp")
+    list(APPEND _conf_sources conformance/npy_reader.cpp)
+  endif()
+  add_executable(test_inference_backend_conformance ${_conf_sources})
+  target_include_directories(test_inference_backend_conformance PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/conformance")
+  target_link_libraries(test_inference_backend_conformance
+    PRIVATE
+      edgealpr_backends
+      GTest::gtest_main
+      edgealpr_warnings
+  )
+  if(TARGET edgealpr_model_package)
+    target_link_libraries(test_inference_backend_conformance PRIVATE edgealpr_model_package nlohmann_json::nlohmann_json)
+  endif()
+  if(TARGET edgealpr_backend_onnxruntime)
+    target_link_libraries(test_inference_backend_conformance PRIVATE edgealpr_backend_onnxruntime)
+    target_compile_definitions(test_inference_backend_conformance PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+  endif()
+  if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+    target_compile_definitions(test_inference_backend_conformance PRIVATE
+      EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
   target_compile_definitions(test_inference_backend_conformance PRIVATE
     $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
   )
+  gtest_discover_tests(test_inference_backend_conformance)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_pipeline_e2e.cpp"
@@ -90,5 +189,28 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_pipeline_saturation.cpp"
     edgealpr_core
     edgealpr_backends
     edgealpr_io
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_pipeline.cpp"
+   AND TARGET edgealpr_backend_onnxruntime
+   AND TARGET edgealpr_vision
+   AND TARGET edgealpr_io)
+  edgealpr_add_gtest(test_onnxruntime_startup_and_pipeline
+    integration/test_onnxruntime_startup_and_pipeline.cpp
+    edgealpr_core
+    edgealpr_model_package
+    edgealpr_vision
+    edgealpr_backends
+    edgealpr_backend_onnxruntime
+    edgealpr_io
+  )
+  if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+    target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
+      EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
+  target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
   )
 endif()

@@ -6,11 +6,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
 option(EDGEALPR_ENABLE_ONNXRUNTIME "Enable ONNX Runtime backend" OFF)
 option(EDGEALPR_ENABLE_TENSORRT "Enable TensorRT backend" OFF)
 option(EDGEALPR_ENABLE_RTSP "Enable RTSP streaming output" OFF)
 option(EDGEALPR_BUILD_TESTS "Build GoogleTest suites" ON)
 option(EDGEALPR_ALLOW_FETCHCONTENT "Allow FetchContent fallback for missing dependencies" ON)
+set(EDGEALPR_GOLDEN_FIXTURE_DIR "" CACHE PATH "Path to toolkit-generated golden test package")
 
 add_library(edgealpr_warnings INTERFACE)
 target_compile_options(edgealpr_warnings INTERFACE
@@ -27,6 +30,22 @@ target_include_directories(edgealpr_contracts INTERFACE
 )
 
 find_package(Threads REQUIRED)
+
+# Shared JSON dependency (startup-only parsing for model_package and io).
+find_package(nlohmann_json QUIET)
+if(NOT nlohmann_json_FOUND)
+  if(NOT EDGEALPR_ALLOW_FETCHCONTENT)
+    message(FATAL_ERROR "nlohmann_json not found and EDGEALPR_ALLOW_FETCHCONTENT=OFF")
+  endif()
+  include(FetchContent)
+  FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
 
 # Core library: strictly backend-agnostic and free of vendor or JSON headers.
 set(EDGEALPR_CORE_SOURCES
@@ -55,6 +74,58 @@ target_link_libraries(edgealpr_core
     edgealpr_warnings
 )
 
+# Model Package library (Contract A 0.1.0 validation + FIPS 180-4 SHA-256).
+set(EDGEALPR_MODEL_PACKAGE_SOURCES)
+foreach(_pkg_src IN ITEMS
+  src/model_package/sha256.cpp
+  src/model_package/manifest_parser.cpp
+  src/model_package/package_loader.cpp
+)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_pkg_src}")
+    list(APPEND EDGEALPR_MODEL_PACKAGE_SOURCES "${_pkg_src}")
+  endif()
+endforeach()
+
+if(EDGEALPR_MODEL_PACKAGE_SOURCES)
+  add_library(edgealpr_model_package STATIC ${EDGEALPR_MODEL_PACKAGE_SOURCES})
+  target_include_directories(edgealpr_model_package PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(edgealpr_model_package
+    PUBLIC
+      edgealpr_contracts
+    PRIVATE
+      nlohmann_json::nlohmann_json
+      edgealpr_warnings
+  )
+endif()
+
+# Vision library (manifest-driven preprocessing and detector/OCR postprocessing; zero JSON/ORT/OpenCV).
+set(EDGEALPR_VISION_SOURCES)
+foreach(_vis_src IN ITEMS
+  src/vision/preprocess.cpp
+  src/vision/detector_postprocess.cpp
+  src/vision/ocr_postprocess.cpp
+)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_vis_src}")
+    list(APPEND EDGEALPR_VISION_SOURCES "${_vis_src}")
+  endif()
+endforeach()
+
+if(EDGEALPR_VISION_SOURCES AND TARGET edgealpr_model_package)
+  add_library(edgealpr_vision STATIC ${EDGEALPR_VISION_SOURCES})
+  target_include_directories(edgealpr_vision PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(edgealpr_vision
+    PUBLIC
+      edgealpr_contracts
+      edgealpr_model_package
+    PRIVATE
+      edgealpr_warnings
+  )
+endif()
+
 # Backends library (enabled once backend sources are present).
 set(EDGEALPR_BACKENDS_SOURCES)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/backends/fake_backend.cpp")
@@ -73,6 +144,25 @@ if(EDGEALPR_BACKENDS_SOURCES)
   )
 endif()
 
+# Optional ONNX Runtime CPU backend (zero ORT headers exposed outside this target).
+if(EDGEALPR_ENABLE_ONNXRUNTIME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/backends/onnxruntime/onnxruntime_backend.cpp")
+  find_package(ONNXRuntime REQUIRED)
+  add_library(edgealpr_backend_onnxruntime STATIC
+    src/backends/onnxruntime/onnxruntime_backend.cpp
+  )
+  target_include_directories(edgealpr_backend_onnxruntime PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(edgealpr_backend_onnxruntime
+    PUBLIC
+      edgealpr_contracts
+    PRIVATE
+      ONNXRuntime::ONNXRuntime
+      edgealpr_model_package
+      edgealpr_warnings
+  )
+endif()
+
 # IO library (enabled once IO sources are present).
 set(EDGEALPR_IO_SOURCES)
 foreach(_io_src IN ITEMS
@@ -87,21 +177,6 @@ foreach(_io_src IN ITEMS
 endforeach()
 
 if(EDGEALPR_IO_SOURCES)
-  find_package(nlohmann_json QUIET)
-  if(NOT nlohmann_json_FOUND)
-    if(NOT EDGEALPR_ALLOW_FETCHCONTENT)
-      message(FATAL_ERROR "nlohmann_json not found and EDGEALPR_ALLOW_FETCHCONTENT=OFF")
-    endif()
-    include(FetchContent)
-    FetchContent_Declare(
-      nlohmann_json
-      GIT_REPOSITORY https://github.com/nlohmann/json.git
-      GIT_TAG v3.11.3
-      GIT_SHALLOW TRUE
-    )
-    FetchContent_MakeAvailable(nlohmann_json)
-  endif()
-
   add_library(edgealpr_io STATIC ${EDGEALPR_IO_SOURCES})
   target_include_directories(edgealpr_io PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -126,6 +201,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" AND TARGET edgealpr_backend
       edgealpr_io
       edgealpr_warnings
   )
+  if(TARGET edgealpr_model_package)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_model_package)
+  endif()
+  if(TARGET edgealpr_vision)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_vision)
+  endif()
+  if(TARGET edgealpr_backend_onnxruntime)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_backend_onnxruntime)
+    target_compile_definitions(edgealpr_engine PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+  endif()
 endif()
 
 if(EDGEALPR_BUILD_TESTS)

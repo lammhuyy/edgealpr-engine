@@ -140,11 +140,13 @@ TEST(ConfigLoaderTest, RejectsInvalidBoundsNegativeCoreAndNonSkeletonOptions) {
     EXPECT_FALSE(load_runtime_config_from_string(real_cam).ok);
   }
 
-  // Non-fake backend fails loudly.
+  // TensorRT backend remains out of scope and fails loudly.
   {
-    std::string ort_be = make_valid_json();
-    ort_be.replace(ort_be.find(R"("fake")"), 6, R"("onnxruntime")");
-    EXPECT_FALSE(load_runtime_config_from_string(ort_be).ok);
+    std::string trt_be = make_valid_json();
+    trt_be.replace(trt_be.find(R"("fake")"), 6, R"("tensorrt")");
+    const auto res = load_runtime_config_from_string(trt_be);
+    EXPECT_FALSE(res.ok);
+    EXPECT_NE(res.error.find("TensorRT"), std::string::npos);
   }
 
   // RTSP enabled fails loudly.
@@ -189,6 +191,31 @@ TEST(ConfigLoaderTest, ValidatesOptionalRtspFieldsWhenDisabled) {
   EXPECT_FALSE(with_rtsp(R"({"enabled": false, "fps": 10.0})").ok);
   EXPECT_FALSE(with_rtsp(R"({"enabled": false, "fps": "bad"})").ok);
   EXPECT_FALSE(with_rtsp(R"({"enabled": false, "bitrate_kbps": 50})").ok);
+}
+
+TEST(ConfigLoaderTest, AcceptsOnnxRuntimeBackendConfigAndExampleFile) {
+  std::string ort_json = make_valid_json();
+  ort_json.replace(ort_json.find(R"("fake")"), 6, R"("onnxruntime")");
+  ort_json.replace(ort_json.find(R"("fp32")"), 6, R"("int8")");
+  ort_json.replace(ort_json.find(R"("fake://0.1.0")"), 14, R"("/tmp/edgealpr-golden-pkg")");
+
+  const auto res = load_runtime_config_from_string(ort_json);
+  ASSERT_TRUE(res.ok) << res.error;
+  EXPECT_EQ(res.config.backend.type, "onnxruntime");
+  EXPECT_EQ(res.config.backend.precision, inference::Precision::kInt8);
+  EXPECT_EQ(res.config.model_package_path, "/tmp/edgealpr-golden-pkg");
+
+  const auto opts = to_pipeline_options(res.config);
+  EXPECT_EQ(opts.backend_name, "onnxruntime");
+
+#ifdef EDGEALPR_SOURCE_DIR
+  const std::string example_path =
+      std::string(EDGEALPR_SOURCE_DIR) + "/configs/onnxruntime_golden_example.json";
+  const auto example_res = load_runtime_config_from_file(example_path);
+  ASSERT_TRUE(example_res.ok) << example_res.error;
+  EXPECT_EQ(example_res.config.backend.type, "onnxruntime");
+  EXPECT_EQ(example_res.config.backend.precision, inference::Precision::kFp32);
+#endif
 }
 
 }  // namespace edgealpr::io::testing
