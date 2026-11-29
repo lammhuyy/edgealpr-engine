@@ -36,6 +36,8 @@ class SignalHandler {
   int write_fd_ = -1;
   bool installed_ = false;
   struct sigaction prev_action_{};
+  bool sigpipe_installed_ = false;
+  struct sigaction prev_sigpipe_action_{};
 };
 
 }  // namespace edgealpr::io

@@ -407,4 +407,47 @@ TEST(PipelineE2ETest, RepeatedSigintUnderLoadShutsDownWithinBoundWithMetrics) {
   std::fclose(tmp);
 }
 
+TEST(PipelineE2ETest, LowFpsPipelineStopsImmediatelyWithoutWaitingForFramePeriod) {
+  core::PipelineOptions opts{};
+  opts.width = 32;
+  opts.height = 32;
+  opts.fps = 0.1;  // 10-second frame period; shutdown must not wait for next frame.
+  opts.pixel_format = pipeline::PixelFormat::kBGR8;
+  opts.buffer_pool_size = 12;
+  opts.q1_capacity = 4;
+  opts.q2_capacity = 4;
+
+  backends::FakeBackendConfig backend_cfg{};
+  backend_cfg.canned_frames = {
+      {backends::CannedDetection{
+          pipeline::BoundingBox{1.0f, 1.0f, 10.0f, 10.0f}, 0.9f, 1u, "51A-11111"}}};
+  auto backend = std::make_unique<backends::FakeBackend>(std::move(backend_cfg));
+  ASSERT_TRUE(backend->load(
+      backends::make_default_model_spec(
+          opts.width, opts.height, 3, inference::Precision::kFp32, inference::DataType::kUInt8))
+                  .ok());
+
+  std::FILE* tmp = std::tmpfile();
+  ASSERT_NE(tmp, nullptr);
+
+  auto source = std::make_unique<io::SyntheticFrameSource>(
+      opts.width, opts.height, opts.fps, opts.pixel_format);
+  auto sink = std::make_unique<io::JsonlWriter>(tmp);
+
+  core::Pipeline pipeline(opts, std::move(source), std::move(backend), std::move(sink));
+  pipeline.start();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  const auto stop_start = std::chrono::steady_clock::now();
+  pipeline.stop();
+  const auto elapsed = std::chrono::steady_clock::now() - stop_start;
+
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
+  const auto metrics = pipeline.collect_metrics();
+  EXPECT_TRUE(metrics.accounting_ok());
+  EXPECT_EQ(metrics.pool_in_use_at_shutdown, 0u);
+  EXPECT_EQ(pipeline.snapshot().result_pool_in_use, 0u);
+  std::fclose(tmp);
+}
+
 }  // namespace edgealpr::integration::testing

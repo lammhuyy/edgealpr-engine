@@ -291,13 +291,26 @@ inference::Result<inference::TensorViewSet> FakeBackend::infer(const inference::
       return inference::Result<inference::TensorViewSet>::Error(
           inference::Status{inference::StatusCode::kShapeMismatch, "shape mismatch"});
     }
-    if (!input_has_dynamic_dim_ && input.byte_size != expected_input_bytes_) {
-      return inference::Result<inference::TensorViewSet>::Error(
-          inference::Status{inference::StatusCode::kInvalidArgument, "bad byte_size"});
-    }
     if (input.byte_size == 0) {
       return inference::Result<inference::TensorViewSet>::Error(
           inference::Status{inference::StatusCode::kInvalidArgument, "zero byte_size"});
+    }
+    if (!input_has_dynamic_dim_) {
+      if (input.byte_size != expected_input_bytes_) {
+        return inference::Result<inference::TensorViewSet>::Error(
+            inference::Status{inference::StatusCode::kInvalidArgument, "bad byte_size"});
+      }
+    } else {
+      bool actual_dyn = false;
+      std::size_t actual_elems = 0;
+      const std::size_t elem_bytes = dtype_byte_size(input.dtype);
+      if (!validate_shape(input.shape, actual_dyn, actual_elems) || actual_dyn ||
+          elem_bytes == 0 ||
+          actual_elems > std::numeric_limits<std::size_t>::max() / elem_bytes ||
+          input.byte_size != actual_elems * elem_bytes) {
+        return inference::Result<inference::TensorViewSet>::Error(
+            inference::Status{inference::StatusCode::kInvalidArgument, "bad byte_size"});
+      }
     }
 
     const std::uint64_t current_call = call_count_++;

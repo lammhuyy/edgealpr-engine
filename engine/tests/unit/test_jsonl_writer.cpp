@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -10,8 +11,10 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "edgealpr/io/jsonl_writer.hpp"
+#include "edgealpr/io/signal_handler.hpp"
 
 #if defined(EDGEALPR_ENABLE_ALLOC_TRAP) && !defined(__SANITIZE_ADDRESS__) && \
     !defined(__SANITIZE_THREAD__)
@@ -210,6 +213,32 @@ TEST(JsonlWriterTest, ZeroHeapAllocationsOnHotPath) {
   EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u);
 #endif
   std::fclose(tmp);
+}
+
+TEST(JsonlWriterTest, BrokenPipeReturnsFalseWithoutSigpipeTermination) {
+  SignalHandler signal_handler;
+
+  std::array<int, 2> pipe_fds{-1, -1};
+  ASSERT_EQ(::pipe(pipe_fds.data()), 0);
+  ::close(pipe_fds[0]);
+
+  std::FILE* broken = ::fdopen(pipe_fds[1], "w");
+  if (broken == nullptr) {
+    ::close(pipe_fds[1]);
+    FAIL() << "fdopen failed";
+  }
+  std::setvbuf(broken, nullptr, _IONBF, 0);
+
+  JsonlWriter writer(broken);
+  pipeline::DetectionResult result{};
+  result.boxes.push_back(
+      pipeline::DetectionBox{pipeline::BoundingBox{1.0f, 2.0f, 3.0f, 4.0f}, 0.9f});
+  result.track_ids.push_back(1u);
+  result.ocr_results.push_back(pipeline::OcrResult{"51A-12345", 0.9f});
+
+  EXPECT_FALSE(writer.write_result(result, "0.1.0", "fake"));
+  EXPECT_EQ(writer.records_written(), 0u);
+  std::fclose(broken);
 }
 
 }  // namespace edgealpr::io::testing

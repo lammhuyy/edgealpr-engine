@@ -449,6 +449,57 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
       return fail("rtsp.enabled must be a boolean");
     }
     cfg.rtsp.enabled = rtsp.at("enabled").get<bool>();
+    if (rtsp.contains("host")) {
+      std::string host;
+      if (!get_non_empty_string(rtsp.at("host"), "rtsp.host", host, err)) {
+        return fail(err);
+      }
+    }
+    if (rtsp.contains("port")) {
+      std::uint32_t port = 0;
+      if (!get_u32_bounded(rtsp.at("port"), "rtsp.port", 1, 65535, port, err)) {
+        return fail(err);
+      }
+    }
+    if (rtsp.contains("path")) {
+      std::string rtsp_path;
+      if (!get_non_empty_string(rtsp.at("path"), "rtsp.path", rtsp_path, err)) {
+        return fail(err);
+      }
+      if (rtsp_path[0] != '/') {
+        return fail("rtsp.path must start with '/'");
+      }
+    }
+    if (rtsp.contains("width")) {
+      std::uint32_t width = 0;
+      if (!get_u32_bounded(rtsp.at("width"), "rtsp.width", 1,
+                           std::numeric_limits<std::uint32_t>::max(), width, err)) {
+        return fail(err);
+      }
+    }
+    if (rtsp.contains("height")) {
+      std::uint32_t height = 0;
+      if (!get_u32_bounded(rtsp.at("height"), "rtsp.height", 1,
+                           std::numeric_limits<std::uint32_t>::max(), height, err)) {
+        return fail(err);
+      }
+    }
+    if (rtsp.contains("fps")) {
+      double fps = 0.0;
+      if (!get_double(rtsp.at("fps"), "rtsp.fps", fps, err)) {
+        return fail(err);
+      }
+      if (fps < 15.0) {
+        return fail("rtsp.fps must be >= 15");
+      }
+    }
+    if (rtsp.contains("bitrate_kbps")) {
+      std::uint32_t bitrate = 0;
+      if (!get_u32_bounded(rtsp.at("bitrate_kbps"), "rtsp.bitrate_kbps", 100,
+                           std::numeric_limits<std::uint32_t>::max(), bitrate, err)) {
+        return fail(err);
+      }
+    }
     if (cfg.rtsp.enabled) {
       return fail("Unsupported rtsp.enabled=true (RTSP is out of scope for engine skeleton)");
     }

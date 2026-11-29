@@ -143,10 +143,10 @@ description: "Actionable, dependency-ordered tasks for Engine Pipeline Skeleton"
 
 **Purpose**: Verify all Constitution Quality Gates across presets, static analysis (`clang-tidy`), `aarch64` cross-compilation, sanitizers, Valgrind, and 60-second 30 fps soak runs.
 
-- [ ] T033 [P] Verify Constitution Principle III include isolation (confirm zero vendor/third-party headers, zero `fake_backend.hpp`, and zero `nlohmann/json` includes in `include/edgealpr/core/` and `src/core/`) and run `clang-tidy` against `build/debug/compile_commands.json` using `.clang-tidy` (Constitution Principles II & VIII) across `src/`
-- [ ] T034 Build and pass full `ctest` suite under `debug`, `release`, `asan-ubsan`, and `tsan` CMake presets (`-Wall -Wextra -Werror`) per `quickstart.md` §2.1–2.4
-- [ ] T035 [P] Verify ARM64 cross-compilation cleanliness using the `aarch64-cross` CMake preset (`cmake/toolchains/aarch64-linux-gnu.cmake`, Constitution Principle IX) per `quickstart.md` §2.5
-- [ ] T036 Execute `quickstart.md` §3 validation scenarios: 60-second 30 fps `SIGINT` soak runs under `release`, `asan-ubsan`, `tsan`, and Valgrind `memcheck` (`--leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all`), plus 80 ms saturation and fail-loud startup checks (exit `1` vs `2`); confirm zero leaks, zero sanitizer findings, valid JSONL on `stdout`, and `accounting_ok: true`
+- [X] T033 [P] Verify Constitution Principle III include isolation (confirm zero vendor/third-party headers, zero `fake_backend.hpp`, and zero `nlohmann/json` includes in `include/edgealpr/core/` and `src/core/`) and run `clang-tidy` against `build/debug/compile_commands.json` using `.clang-tidy` (Constitution Principles II & VIII) across `src/`
+- [X] T034 Build and pass full `ctest` suite under `debug`, `release`, `asan-ubsan`, and `tsan` CMake presets (`-Wall -Wextra -Werror`) per `quickstart.md` §2.1–2.4
+- [X] T035 [P] Verify ARM64 cross-compilation cleanliness using the `aarch64-cross` CMake preset (`cmake/toolchains/aarch64-linux-gnu.cmake`, Constitution Principle IX) per `quickstart.md` §2.5
+- [X] T036 Execute `quickstart.md` §3 validation scenarios: 60-second 30 fps `SIGINT` soak runs under `release`, `asan-ubsan`, `tsan`, and Valgrind `memcheck` (`--leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all`), plus 80 ms saturation and fail-loud startup checks (exit `1` vs `2`); confirm zero leaks, zero sanitizer findings, valid JSONL on `stdout`, and `accounting_ok: true`
 
 ---
 
@@ -225,3 +225,13 @@ T017: include/edgealpr/core/pipeline.hpp + src/core/pipeline.cpp
 4. Add US3 (`T022`–`T026`) -> Contract D JSON config validation and deterministic CPU core pinning.
 5. Add US4 (`T027`–`T032`) -> `SIGINT` graceful shutdown, `p50`/`p95`/`p99` histograms, and runnable `edgealpr_engine` CLI.
 6. Polish (`T033`–`T036`) -> Full `clang-tidy`, `aarch64-cross`, `debug`/`release`/`asan-ubsan`/`tsan`, and Valgrind 60-second soak sign-off.
+
+---
+
+## Phase 8: Convergence
+
+- [X] T037 CRITICAL: Ignore `SIGPIPE` in `SignalHandler` (restoring prior disposition on destruction) and handle broken-pipe `EPIPE` errors cleanly in `JsonlWriter` (with regression test) so broken `stdout`/file destinations increment `dropped_output_error` and release handles without terminating the pipeline per Constitution VI, FR-016 (contradicts)
+- [X] T038 Synchronize `SyntheticFrameSource::notify_stop()` under `wait_mu_` before `wait_cv_.notify_all()` in `src/io/synthetic_source.cpp` to eliminate the lost-wakeup race on shutdown, and add a low-FPS immediate-stop test in `tests/integration/test_pipeline_e2e.cpp` per FR-013 (partial)
+- [X] T039 Validate optional `rtsp` fields (`host`, `port`, `path`, `width`, `height`, `fps`, `bitrate_kbps`) whenever present in `src/io/config.cpp` even when `rtsp.enabled` is `false`, and add negative schema tests in `tests/unit/test_config.cpp` per FR-010 (partial)
+- [X] T040 Verify Stage 2 (`t2_inference_`) active CPU affinity mask alongside Stage 1 and Stage 3 in `tests/unit/test_thread_pinning.cpp` per SC-006 (partial)
+- [X] T041 Validate concrete `input.byte_size` against `input.shape` and `input.dtype` for dynamic input shapes in `FakeBackend::infer()` (`src/backends/fake_backend.cpp`) and add a conformance check in `tests/conformance/test_inference_backend_conformance.cpp` per CONF-06 (partial)

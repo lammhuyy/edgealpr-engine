@@ -75,9 +75,30 @@ SignalHandler::SignalHandler() {
     throw std::runtime_error("sigaction(SIGINT) failed: " + std::system_category().message(errno));
   }
   installed_ = true;
+
+  struct sigaction pipe_sa{};
+  pipe_sa.sa_handler = SIG_IGN;  // NOLINT(performance-no-int-to-ptr)
+  sigemptyset(&pipe_sa.sa_mask);
+  pipe_sa.sa_flags = 0;
+  if (::sigaction(SIGPIPE, &pipe_sa, &prev_sigpipe_action_) != 0) {
+    ::sigaction(SIGINT, &prev_action_, nullptr);
+    g_signal_pipe_write_fd.store(-1, std::memory_order_release);
+    ::close(read_fd_);
+    ::close(write_fd_);
+    read_fd_ = -1;
+    write_fd_ = -1;
+    installed_ = false;
+    throw std::runtime_error("sigaction(SIGPIPE) failed: " +
+                             std::system_category().message(errno));
+  }
+  sigpipe_installed_ = true;
 }
 
 SignalHandler::~SignalHandler() {
+  if (sigpipe_installed_) {
+    ::sigaction(SIGPIPE, &prev_sigpipe_action_, nullptr);
+    sigpipe_installed_ = false;
+  }
   if (installed_) {
     ::sigaction(SIGINT, &prev_action_, nullptr);
     g_signal_pipe_write_fd.store(-1, std::memory_order_release);

@@ -325,4 +325,30 @@ TEST(FakeBackendSpecificTest, Conf15FaultInjectionReturnsConfiguredStatusAndReco
   EXPECT_TRUE(backend.infer(input).ok());
 }
 
+// CONF-06 (dynamic input shape): concrete byte_size must match actual shape * dtype bytes.
+TEST(FakeBackendSpecificTest, Conf06DynamicInputShapeValidatesConcreteByteSize) {
+  FakeBackendConfig cfg{};
+  cfg.canned_frames = {
+      {CannedDetection{pipeline::BoundingBox{1.0f, 2.0f, 3.0f, 4.0f}, 0.95f, 1u, "51A-12345"}}};
+
+  FakeBackend backend(std::move(cfg));
+  auto spec = make_default_model_spec(16, 16, 3, inference::Precision::kFp32, inference::DataType::kUInt8);
+  spec.input.shape.dims[0] = -1;
+  ASSERT_TRUE(backend.load(spec).ok());
+
+  const inference::Shape concrete_shape{{2, 3, 16, 16}, 4};
+  const std::size_t expected_bytes = 2u * 3u * 16u * 16u;
+  std::vector<std::uint8_t> buf(expected_bytes, 1u);
+
+  const inference::TensorView bad_size{
+      buf.data(), expected_bytes / 2u, concrete_shape, inference::DataType::kUInt8, "images"};
+  const auto bad_res = backend.infer(bad_size);
+  EXPECT_FALSE(bad_res.ok());
+  EXPECT_EQ(bad_res.status.code, inference::StatusCode::kInvalidArgument);
+
+  const inference::TensorView good_size{
+      buf.data(), expected_bytes, concrete_shape, inference::DataType::kUInt8, "images"};
+  EXPECT_TRUE(backend.infer(good_size).ok());
+}
+
 }  // namespace edgealpr::backends::testing

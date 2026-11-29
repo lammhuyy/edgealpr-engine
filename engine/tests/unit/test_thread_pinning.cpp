@@ -17,12 +17,21 @@ namespace {
 
 class StubZeroDetBackend final : public inference::IInferenceBackend {
  public:
+  StubZeroDetBackend() = default;
+  StubZeroDetBackend(std::atomic<int>* captured_core, std::atomic<bool>* recorded)
+      : captured_core_(captured_core), recorded_(recorded) {}
+
   inference::Status load(const inference::ModelSpec& spec) override {
     in_shape_ = spec.input.shape;
     return inference::Status::Ok();
   }
   inference::Result<inference::TensorViewSet> infer(
       const inference::TensorView& /*input*/) override {
+    if (captured_core_ != nullptr && recorded_ != nullptr &&
+        !recorded_->exchange(true, std::memory_order_acq_rel)) {
+      const auto cores = get_current_thread_affinity_cores();
+      captured_core_->store(cores.size() == 1 ? cores[0] : -1, std::memory_order_release);
+    }
     return inference::Result<inference::TensorViewSet>::Ok(inference::TensorViewSet{});
   }
   inference::BackendInfo info() const override {
@@ -33,6 +42,8 @@ class StubZeroDetBackend final : public inference::IInferenceBackend {
 
  private:
   inference::Shape in_shape_{{1, 3, 32, 32}, 4};
+  std::atomic<int>* captured_core_ = nullptr;
+  std::atomic<bool>* recorded_ = nullptr;
 };
 
 class AffinityCapturingSource final : public IFrameSource {
@@ -161,7 +172,7 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
         PinningError);
   }
 
-  // Verify T1 and T3 run on their pinned cores.
+  // Verify T1, T2, and T3 run on their pinned cores.
   PipelineOptions opts{};
   opts.width = 32;
   opts.height = 32;
@@ -171,12 +182,14 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
   opts.inference_core = c2;
   opts.output_core = c3;
 
-  auto backend = std::make_unique<StubZeroDetBackend>();
-
   std::atomic<int> t1_core{-1};
   std::atomic<bool> t1_rec{false};
+  std::atomic<int> t2_core{-1};
+  std::atomic<bool> t2_rec{false};
   std::atomic<int> t3_core{-1};
   std::atomic<bool> t3_rec{false};
+
+  auto backend = std::make_unique<StubZeroDetBackend>(&t2_core, &t2_rec);
 
   Pipeline pipeline(opts,
                     std::make_unique<AffinityCapturingSource>(t1_core, t1_rec),
@@ -187,6 +200,7 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
   pipeline.stop();
 
   EXPECT_EQ(t1_core.load(std::memory_order_acquire), c1);
+  EXPECT_EQ(t2_core.load(std::memory_order_acquire), c2);
   EXPECT_EQ(t3_core.load(std::memory_order_acquire), c3);
 }
 

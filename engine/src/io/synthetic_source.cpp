@@ -37,8 +37,8 @@ core::FrameProduceStatus SyntheticFrameSource::produce(
     }
     if (now < next_deadline_) {
       std::unique_lock<std::mutex> lock(wait_mu_);
-      wait_cv_.wait_until(lock, next_deadline_, [&stop_requested]() {
-        return stop_requested.load(std::memory_order_acquire);
+      wait_cv_.wait_until(lock, next_deadline_, [this, &stop_requested]() {
+        return stop_notified_ || stop_requested.load(std::memory_order_acquire);
       });
     }
   }
@@ -75,6 +75,10 @@ core::FrameProduceStatus SyntheticFrameSource::produce(
 }
 
 void SyntheticFrameSource::notify_stop() noexcept {
+  {
+    std::scoped_lock<std::mutex> lock(wait_mu_);
+    stop_notified_ = true;
+  }
   wait_cv_.notify_all();
 }
 

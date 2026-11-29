@@ -42,6 +42,7 @@ class SyntheticFrameSource final : public core::IFrameSource {
   std::chrono::steady_clock::time_point next_deadline_{};
   std::uint64_t next_seq_no_ = 0;
   std::uint64_t produced_count_ = 0;
+  bool stop_notified_ = false;
   std::mutex wait_mu_{};
   std::condition_variable wait_cv_{};
 };

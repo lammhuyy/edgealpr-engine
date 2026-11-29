@@ -43,7 +43,8 @@ class JsonlWriter final : public core::IResultSink {
                      std::size_t& out_len) noexcept;
 
   std::FILE* stream_ = nullptr;
-  int owned_fd_ = -1;
+  int fd_ = -1;
+  bool owns_fd_ = false;
   std::atomic<bool> inject_write_error_{false};
   std::chrono::microseconds simulated_delay_{0};
   std::uint64_t records_written_ = 0;

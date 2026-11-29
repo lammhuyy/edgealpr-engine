@@ -142,13 +142,15 @@ JsonlWriter::JsonlWriter(const std::string& path) {
     throw std::invalid_argument("JsonlWriter path must be non-empty");
   }
   if (path == "stdout" || path == "-") {
-    stream_ = stdout;
+    fd_ = STDOUT_FILENO;
+    owns_fd_ = false;
     return;
   }
-  owned_fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (owned_fd_ < 0) {
+  fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd_ < 0) {
     throw std::runtime_error("Failed to open JSONL output file: " + path);
   }
+  owns_fd_ = true;
 }
 
 JsonlWriter::JsonlWriter(std::FILE* non_owning_stream)
@@ -159,10 +161,11 @@ JsonlWriter::JsonlWriter(std::FILE* non_owning_stream)
 }
 
 JsonlWriter::~JsonlWriter() {
-  if (owned_fd_ >= 0) {
-    ::close(owned_fd_);
-    owned_fd_ = -1;
+  if (owns_fd_ && fd_ >= 0) {
+    ::close(fd_);
   }
+  fd_ = -1;
+  owns_fd_ = false;
 }
 
 bool JsonlWriter::format_record(std::size_t index,
@@ -191,7 +194,8 @@ bool JsonlWriter::format_record(std::size_t index,
   std::array<char, 256> num_buf{};
   const int tid_len = std::snprintf(
       num_buf.data(), num_buf.size(), "%llu", static_cast<unsigned long long>(result.track_ids[index]));
-  if (tid_len <= 0 || !append_raw(buf, cap, pos, num_buf.data(), static_cast<std::size_t>(tid_len))) {
+  if (tid_len <= 0 || static_cast<std::size_t>(tid_len) >= num_buf.size() ||
+      !append_raw(buf, cap, pos, num_buf.data(), static_cast<std::size_t>(tid_len))) {
     return false;
   }
 
@@ -209,7 +213,8 @@ bool JsonlWriter::format_record(std::size_t index,
                                      static_cast<double>(det.bbox.y1),
                                      static_cast<double>(det.bbox.x2),
                                      static_cast<double>(det.bbox.y2));
-  if (geom_len <= 0 || !append_raw(buf, cap, pos, num_buf.data(), static_cast<std::size_t>(geom_len))) {
+  if (geom_len <= 0 || static_cast<std::size_t>(geom_len) >= num_buf.size() ||
+      !append_raw(buf, cap, pos, num_buf.data(), static_cast<std::size_t>(geom_len))) {
     return false;
   }
 
@@ -232,7 +237,7 @@ bool JsonlWriter::write_result(const pipeline::DetectionResult& result,
     std::this_thread::sleep_for(simulated_delay_);
   }
   if (inject_write_error_.load(std::memory_order_acquire) ||
-      (stream_ == nullptr && owned_fd_ < 0)) {
+      (stream_ == nullptr && fd_ < 0)) {
     return false;
   }
 
@@ -253,8 +258,8 @@ bool JsonlWriter::write_result(const pipeline::DetectionResult& result,
     if (line_len == 0) {
       continue;
     }
-    if (owned_fd_ >= 0) {
-      if (!write_all_fd(owned_fd_, line_buf_.data(), line_len)) {
+    if (fd_ >= 0) {
+      if (!write_all_fd(fd_, line_buf_.data(), line_len)) {
         return false;
       }
     } else {

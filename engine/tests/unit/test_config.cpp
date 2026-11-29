@@ -164,4 +164,31 @@ TEST(ConfigLoaderTest, RejectsInvalidBoundsNegativeCoreAndNonSkeletonOptions) {
   }
 }
 
+TEST(ConfigLoaderTest, ValidatesOptionalRtspFieldsWhenDisabled) {
+  auto with_rtsp = [&](const std::string& rtsp_obj) {
+    std::string json = make_valid_json();
+    const auto pos = json.find(R"("rtsp": {)");
+    json.replace(pos, json.size() - pos, std::string("\"rtsp\": ") + rtsp_obj + "\n  }");
+    return load_runtime_config_from_string(json);
+  };
+
+  // Valid optional RTSP fields with enabled=false succeed.
+  {
+    const auto res = with_rtsp(
+        R"({"enabled": false, "host": "0.0.0.0", "port": 8554, "path": "/alpr", "width": 1280, "height": 720, "fps": 15.0, "bitrate_kbps": 2000})");
+    EXPECT_TRUE(res.ok) << res.error;
+  }
+
+  // Invalid optional RTSP fields with enabled=false are rejected.
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "host": ""})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "port": 0})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "port": 70000})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "path": "alpr"})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "width": 0})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "height": 0})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "fps": 10.0})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "fps": "bad"})").ok);
+  EXPECT_FALSE(with_rtsp(R"({"enabled": false, "bitrate_kbps": 50})").ok);
+}
+
 }  // namespace edgealpr::io::testing
