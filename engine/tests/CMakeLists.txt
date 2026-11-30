@@ -72,6 +72,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_frame_copy.cpp" AND TARGET edge
   )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_capture_backoff.cpp" AND TARGET edgealpr_capture)
+  edgealpr_add_gtest(test_capture_backoff
+    unit/test_capture_backoff.cpp
+    edgealpr_capture
+    edgealpr_core
+    edgealpr_backends
+    edgealpr_io
+  )
+  if(EDGEALPR_ENABLE_GSTREAMER)
+    target_compile_definitions(test_capture_backoff PRIVATE EDGEALPR_HAS_GSTREAMER=1)
+  endif()
+endif()
+
 # Feature 002: Model Package, Vision, ONNX Runtime Backend, and Golden Conformance tests.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_sha256.cpp" AND TARGET edgealpr_model_package)
   edgealpr_add_gtest(test_sha256
@@ -231,4 +244,34 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_
   target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
     $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
   )
+endif()
+
+if(EDGEALPR_ENABLE_GSTREAMER
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_gst_file_source.cpp"
+   AND TARGET edgealpr_capture
+   AND TARGET edgealpr_backends
+   AND TARGET edgealpr_io)
+  edgealpr_add_gtest(test_gst_file_source
+    integration/test_gst_file_source.cpp
+    edgealpr_capture
+    edgealpr_core
+    edgealpr_backends
+    edgealpr_io
+  )
+  target_compile_definitions(test_gst_file_source PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+  )
+  if(TARGET edgealpr_backend_onnxruntime AND TARGET edgealpr_vision AND TARGET edgealpr_model_package)
+    target_link_libraries(test_gst_file_source PRIVATE
+      edgealpr_model_package
+      edgealpr_vision
+      edgealpr_backend_onnxruntime
+    )
+    target_compile_definitions(test_gst_file_source PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+    if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+      target_compile_definitions(test_gst_file_source PRIVATE
+        EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+      )
+    endif()
+  endif()
 endif()

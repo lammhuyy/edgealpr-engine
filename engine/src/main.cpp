@@ -9,13 +9,13 @@
 #include <string_view>
 
 #include "edgealpr/backends/fake_backend.hpp"
+#include "edgealpr/capture/source_factory.hpp"
 #include "edgealpr/core/frame_buffer_pool.hpp"
 #include "edgealpr/core/pipeline.hpp"
 #include "edgealpr/core/thread_pinning.hpp"
 #include "edgealpr/io/config.hpp"
 #include "edgealpr/io/jsonl_writer.hpp"
 #include "edgealpr/io/signal_handler.hpp"
-#include "edgealpr/io/synthetic_source.hpp"
 #include "edgealpr/model_package/package_loader.hpp"
 #include "edgealpr/vision/alpr_inference_stage.hpp"
 
@@ -235,17 +235,26 @@ int main(int argc, char* argv[]) {
     return 2;
   }
 
-  auto source = std::make_unique<edgealpr::io::SyntheticFrameSource>(
-      opts.width, opts.height, opts.fps, opts.pixel_format);
+  auto source_res = edgealpr::capture::create_frame_source(cfg);
+  if (!source_res.ok || !source_res.source) {
+    std::cerr << "Capture source initialization error: " << source_res.error << '\n';
+    return 2;
+  }
+
+  opts.on_capture_eos = [&signal_handler]() {
+    if (signal_handler != nullptr) {
+      signal_handler->notify_wakeup();
+    }
+  };
 
   std::unique_ptr<edgealpr::core::Pipeline> pipeline;
   try {
     if (ort_stage != nullptr) {
       pipeline = std::make_unique<edgealpr::core::Pipeline>(
-          opts, std::move(source), std::move(ort_stage), std::move(sink));
+          opts, std::move(source_res.source), std::move(ort_stage), std::move(sink));
     } else {
       pipeline = std::make_unique<edgealpr::core::Pipeline>(
-          opts, std::move(source), std::move(fake_backend), std::move(sink));
+          opts, std::move(source_res.source), std::move(fake_backend), std::move(sink));
     }
     pipeline->start();
   } catch (const edgealpr::core::PinningError& e) {

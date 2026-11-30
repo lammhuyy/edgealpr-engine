@@ -1,0 +1,39 @@
+{
+  "contract_version": "0.2.0",
+  "capture": {
+    "source": "camera",
+    "width": 1280,
+    "height": 720,
+    "fps": 30.0,
+    "pixel_format": "BGR8",
+    "buffer_pool_size": 16,
+    "backoff_initial_ms": 250,
+    "backoff_max_ms": 10000,
+    "backoff_multiplier": 2.0
+  },
+  "backend": {
+    "type": "onnxruntime",
+    "precision": "fp32"
+  },
+  "thread_cpu_pinning": {
+    "capture": 0,
+    "detector": 1,
+    "logger": 2
+  },
+  "thresholds": {
+    "detector_conf": 0.35,
+    "detector_nms_iou": 0.45,
+    "ocr_conf": 0.5,
+    "min_confirm_frames": 1
+  },
+  "model_package_path": "/path/to/model-pkg",
+  "logging": {
+    "path": "stdout",
+    "max_file_size_mb": 10,
+    "max_rotated_files": 3,
+    "queue_capacity": 4
+  },
+  "rtsp": {
+    "enabled": false
+  }
+}
