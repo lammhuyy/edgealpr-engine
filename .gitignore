@@ -1,0 +1,9 @@
+# Local SDKs and setup artifacts (populated by scripts/setup-ort-sdk.sh)
+.sdk/
+*.tgz
+*.tar.gz
+
+# Editor / OS temporary files
+.DS_Store
+*.swp
+*.tmp
