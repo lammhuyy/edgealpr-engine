@@ -1,20 +1,10 @@
 <!--
 Sync Impact Report
-- Version change: unversioned template -> 1.0.0 (initial ratification)
+- Version change: 1.0.0 -> 1.0.1
 - Modified principles:
-  - Template Principle 1 -> I. Hot-Path Discipline
-  - Template Principle 2 -> II. RAII and Explicit Ownership
-  - Template Principle 3 -> III. Backend-Agnostic Core
-  - Template Principle 4 -> IV. Three-Thread Model with Owned Resources
-  - Template Principle 5 -> V. Bounded Queues and Backpressure
-  - Added VI. Fail-Loud Startup, Graceful Runtime Errors
-  - Added VII. Contract Fidelity
-  - Added VIII. Measured, Not Assumed
-  - Added IX. Build Discipline
-  - Added X. Scope Control
-- Added sections:
-  - Target Architecture & Contracts (filled template section 2)
-  - Quality Gates (filled template section 3)
+  - IV. Three-Thread Model with Owned Resources (clarified T3 sink ownership and optional single
+    internal async log-writer helper thread with bounded drop-newest counted queue and core pinning)
+- Added sections: None
 - Removed sections: None
 - Follow-up TODOs: None
 -->
@@ -45,11 +35,15 @@ units. `FakeBackend` MUST be maintained as a first-class implementation for test
 checks verify zero vendor headers in core targets, and core tests run solely on `FakeBackend`.
 
 ### IV. Three-Thread Model with Owned Resources
-Execution MUST use three dedicated threads with strict single-owner isolation: (T1) capture thread
-owns the camera/GStreamer source; (T2) inference thread owns the model backend, detector, tracker,
-and OCR; (T3) output thread owns the RTSP sink and async log writer. Threads MUST communicate only
-via bounded queues with no other shared mutable state, and MUST pin to configurable CPU cores from
-runtime config. *Test*: TSan passes with zero races; startup tests verify configured core pinning.
+Execution MUST use three dedicated pipeline threads with strict single-owner isolation: (T1)
+capture thread owns the camera/GStreamer source; (T2) inference thread owns the model backend,
+detector, tracker, and OCR; (T3) output thread owns the sinks and MAY spawn exactly one internal
+helper thread dedicated to asynchronous log-file writing. Threads MUST communicate only via bounded
+queues with no other shared mutable state: the log-writer helper MUST receive `LogRecord`s only
+through a bounded queue (drop-newest on full, with every drop counted) and MUST share no other
+mutable state. All pipeline threads and the log-writer helper MUST pin to configurable CPU cores
+from runtime config. *Test*: TSan passes with zero races; saturation tests verify drop-newest
+counting on the log-writer queue; startup tests verify configured core pinning for all threads.
 
 ### V. Bounded Queues and Backpressure
 Every inter-thread queue MUST have a fixed capacity and a documented drop policy (drop-oldest for
@@ -113,4 +107,4 @@ with RTSP and TensorRT CMake options disabled.
   incompatible principle removals/redefinitions, `MINOR` for new principles or materially expanded
   rules, and `PATCH` for clarifications or non-semantic edits.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Version**: 1.0.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-30
