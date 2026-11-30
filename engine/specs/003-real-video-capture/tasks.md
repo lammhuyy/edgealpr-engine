@@ -99,10 +99,10 @@ description: "Task list for Real Video Capture (File & Live Camera)"
 
 **Purpose**: Metrics test coverage, isolation verification, full `scripts/test.sh` verification, and Pi 5 quickstart validation
 
-- [ ] T027 [P] Extend `tests/unit/test_metrics.cpp` to verify shutdown metrics report includes `capture_errors`, `capture_retries`, start/end RSS, and `stage1_capture` capture-to-queue latency percentiles
-- [ ] T028 [P] Verify zero `<gst/...>` header includes outside `src/capture/gst_*.cpp` and confirm `src/io/synthetic_source.cpp` and `src/vision/` remain unmodified
-- [ ] T029 Run GStreamer-free builds and test suites via `./scripts/test.sh debug`, `./scripts/test.sh debug-ort`, `./scripts/test.sh asan-ubsan`, and `./scripts/test.sh tsan`, plus `aarch64-cross-ort` build verification
-- [ ] T030 Run GStreamer-enabled tests via `./scripts/test.sh debug-gst` and `./scripts/test.sh debug-ort-gst` (on GStreamer host) and execute `specs/003-real-video-capture/quickstart.md` validation (x86 + Pi 5 file detections and 10-minute Pi 5 camera RSS/latency soak)
+- [X] T027 [P] Extend `tests/unit/test_metrics.cpp` to verify shutdown metrics report includes `capture_errors`, `capture_retries`, start/end RSS, and `stage1_capture` capture-to-queue latency percentiles
+- [X] T028 [P] Verify zero `<gst/...>` header includes outside `src/capture/gst_*.cpp` and confirm `src/io/synthetic_source.cpp` and `src/vision/` remain unmodified
+- [X] T029 Run GStreamer-free builds and test suites via `./scripts/test.sh debug`, `./scripts/test.sh debug-ort`, `./scripts/test.sh asan-ubsan`, and `./scripts/test.sh tsan`, plus `aarch64-cross-ort` build verification
+- [X] T030 Run GStreamer-enabled tests via `./scripts/test.sh debug-gst` and `./scripts/test.sh debug-ort-gst` (on GStreamer host) and execute `specs/003-real-video-capture/quickstart.md` validation (x86 + Pi 5 file detections and 10-minute Pi 5 camera RSS/latency soak)
 
 ---
 
