@@ -205,6 +205,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_
     edgealpr_backends
     edgealpr_backend_onnxruntime
     edgealpr_io
+    ${CMAKE_DL_LIBS}
   )
   if(EDGEALPR_GOLDEN_FIXTURE_DIR)
     target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE

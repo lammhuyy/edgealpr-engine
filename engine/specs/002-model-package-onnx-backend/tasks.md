@@ -246,3 +246,19 @@ T026: tests/conformance/npy_reader.hpp + tests/conformance/npy_reader.cpp
 - `[US#]` labels map every story task directly to `spec.md` priorities P1–P4.
 - Every constrained field from `data-model.md` §1–§5 is cited explicitly via `Entity.field` in its implementing task.
 - Keep `EDGEALPR_ENABLE_ONNXRUNTIME=OFF` as the default CMake option so non-ORT builds continue passing per Constitution Principle IX.
+
+---
+
+## Phase 8: Convergence
+
+- [X] T035 CRITICAL: Eliminate libonnxruntime per-call heap allocations in OnnxRuntimeBackend::infer() (or record and justify the Principle I deviation in plan.md Complexity Tracking if unpreventable via public ORT APIs) and enforce strict CONF-13 hot-path allocation verification without silently exempting libonnxruntime frames in engine/src/backends/onnxruntime/onnxruntime_backend.cpp and engine/tests/conformance/test_inference_backend_conformance.cpp per Constitution I / FR-010 / SC-004 (contradicts)
+- [X] T036 CRITICAL: Wrap the full body of OnnxRuntimeBackend::infer() in try/catch including a catch(...) fallback and SSO-safe error paths so no exception can ever escape the hot path in engine/src/backends/onnxruntime/onnxruntime_backend.cpp per Constitution VI / FR-011 / data-model.md §3.2 (partial)
+- [ ] T037 Complete aarch64-cross-ort cross-compilation against an aarch64 ONNX Runtime SDK and verify golden conformance (test_inference_backend_conformance), startup tampering checks, and --intra-op-threads (1, 2, 4) natively on Raspberry Pi 5 (aarch64) per SC-001 / SC-006 / US2/AC1 / US4/AC1 (missing) (x86 aarch64-cross build and aarch64-linux-gnu-g++ object compile of onnxruntime_backend.cpp verified; linking/running against aarch64 libonnxruntime.so on Raspberry Pi 5 pending target hardware and aarch64 ORT SDK)
+- [X] T038 Preserve full valid UTF-8 OCR plate text up to max_plate_bytes without mid-codepoint 15-byte truncation or hot-path heap allocations in engine/src/vision/alpr_inference_stage.cpp (and pre-reserve OcrResult::text capacity in engine/src/core/result_pool.cpp if needed) with unit/integration coverage for >15-byte multi-byte UTF-8 plates per FR-015 / US3/AC3 / data-model.md §2.3 (partial)
+- [X] T039 Fail loudly instead of silently GTEST_SKIP()-ing ONNX Runtime conformance tests when EDGEALPR_HAS_ONNXRUNTIME is enabled and EDGEALPR_GOLDEN_FIXTURE_DIR is unset or missing (unless an explicit opt-out flag is set) in engine/tests/conformance/test_inference_backend_conformance.cpp per plan: research.md §R8 / FR-018 (partial)
+- [X] T040 Bounds-check --intra-op-threads against INT_MAX in engine/src/main.cpp and validate supported float32/float16 output tensor dtypes in DetectorPostprocessor::decode() in engine/src/vision/detector_postprocess.cpp per FR-009 / FR-014 (partial)
+- [X] T041 Add non-uniform bilinear interpolation parity tests (matching toolkit/src/edgealpr_export/parity/preprocess.py), mean_std_count=1, and float16/uint8/int8 output dtype tests in engine/tests/unit/test_preprocess.cpp, and wire hot-path allocation verification for AlprInferenceStage::process() (matching EDGEALPR_ENABLE_ALLOC_TRAP=1) in engine/tests/integration/test_onnxruntime_startup_and_pipeline.cpp per FR-012 / SC-005 (partial)
+
+## Phase 9: Convergence
+
+- [ ] T042 Link and build `aarch64-cross-ort` against an `aarch64` ONNX Runtime SDK and verify golden conformance (`test_inference_backend_conformance`), startup tampering checks, and configurable `--intra-op-threads` (`1`, `2`, `4`) natively on Raspberry Pi 5 (`aarch64`) per SC-001 / SC-006 / US2/AC1 / US4/AC1 (missing)

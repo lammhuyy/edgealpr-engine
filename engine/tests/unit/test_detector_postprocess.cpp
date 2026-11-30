@@ -190,4 +190,48 @@ TEST(DetectorPostprocessTest, ZeroDetectionsAndHotPathZeroAllocations) {
 #endif
 }
 
+TEST(DetectorPostprocessTest, RejectsUnsupportedOutputDtypeAndSupportsFloat16) {
+  model_package::DetectorOutputSpec out_spec{};
+  out_spec.tensors.push_back(inference::TensorSpec{
+      "output0", inference::Shape{{1, 1, 5}, 3}, inference::DataType::kFloat16});
+  out_spec.box_format = model_package::BoxFormat::kXyxy;
+  out_spec.coords_normalized = false;
+  out_spec.nms_applied = true;
+  out_spec.score_semantics = model_package::DetectorScoreSemantics::kClassProb;
+
+  model_package::DetectorPostprocessSpec post_spec{0.4f, 0.45f};
+  DetectorPostprocessor post;
+  ASSERT_TRUE(post.configure(out_spec, post_spec, 100u, 100u));
+
+  const PreprocessTransform tf{100u, 100u, 100u, 100u, 1.0f, 1.0f, 0.0f, 0.0f};
+  std::vector<pipeline::DetectionBox> boxes(4);
+  std::size_t count = 0;
+
+  // Unsupported runtime output dtype (kUInt8) must be rejected cleanly.
+  std::vector<std::uint8_t> u8_raw(5u, 1u);
+  inference::TensorViewSet bad_set{};
+  bad_set.count = 1u;
+  bad_set.tensors[0] = inference::TensorView{
+      u8_raw.data(), u8_raw.size(), inference::Shape{{1, 1, 5}, 3},
+      inference::DataType::kUInt8, "output0"};
+  EXPECT_FALSE(post.decode(bad_set, tf, boxes.data(), boxes.size(), count));
+  EXPECT_EQ(count, 0u);
+
+  // Valid float16 output tensor: [10.0, 20.0, 50.0, 60.0, 0.75] in IEEE-754 binary16.
+  // 10.0=0x4900, 20.0=0x4D00, 50.0=0x5240, 60.0=0x5380, 0.75=0x3A00.
+  const std::vector<std::uint16_t> fp16_raw = {0x4900u, 0x4D00u, 0x5240u, 0x5380u, 0x3A00u};
+  inference::TensorViewSet fp16_set{};
+  fp16_set.count = 1u;
+  fp16_set.tensors[0] = inference::TensorView{
+      fp16_raw.data(), fp16_raw.size() * sizeof(std::uint16_t),
+      inference::Shape{{1, 1, 5}, 3}, inference::DataType::kFloat16, "output0"};
+  ASSERT_TRUE(post.decode(fp16_set, tf, boxes.data(), boxes.size(), count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_NEAR(boxes[0].bbox.x1, 10.0f, 1e-3f);
+  EXPECT_NEAR(boxes[0].bbox.y1, 20.0f, 1e-3f);
+  EXPECT_NEAR(boxes[0].bbox.x2, 50.0f, 1e-3f);
+  EXPECT_NEAR(boxes[0].bbox.y2, 60.0f, 1e-3f);
+  EXPECT_NEAR(boxes[0].confidence, 0.75f, 1e-3f);
+}
+
 }  // namespace edgealpr::vision::testing

@@ -1,7 +1,9 @@
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -33,9 +35,10 @@ bool parse_non_negative_int64(const char* text, std::int64_t& out) noexcept {
   if (text == nullptr || text[0] == '\0') {
     return false;
   }
+  errno = 0;
   char* end = nullptr;
   const long long val = std::strtoll(text, &end, 10);
-  if (end == text || *end != '\0' || val < 0) {
+  if (errno == ERANGE || end == text || *end != '\0' || val < 0) {
     return false;
   }
   out = static_cast<std::int64_t>(val);
@@ -85,8 +88,9 @@ int main(int argc, char* argv[]) {
       config_path = argv[++i];
     } else if (arg == "--intra-op-threads") {
       if (i + 1 >= argc || !parse_non_negative_int64(argv[i + 1], intra_op_threads) ||
-          intra_op_threads <= 0) {
-        std::cerr << "Error: --intra-op-threads must be a positive integer\n";
+          intra_op_threads <= 0 ||
+          intra_op_threads > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+        std::cerr << "Error: --intra-op-threads must be a positive integer within int range\n";
         return 1;
       }
       ++i;

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "messages.hpp"
@@ -15,6 +16,7 @@ namespace edgealpr::core {
 class ResultPool {
  public:
   static constexpr std::size_t kDefaultMaxDetectionsPerFrame = 32;
+  static constexpr std::size_t kDefaultMaxOcrTextBytes = 64;
 
   explicit ResultPool(std::size_t pool_size,
                       std::size_t max_detections_per_frame = kDefaultMaxDetectionsPerFrame);
@@ -28,7 +30,10 @@ class ResultPool {
   /// Non-blocking O(1) acquisition of a cleared, pre-reserved DetectionResult.
   std::optional<pipeline::DetectionResult> acquire() noexcept;
 
-  /// Clears vectors (preserving capacity), resets handle/metadata, and returns shell to pool.
+  /// Non-blocking O(1) acquisition of a cleared, pre-reserved OCR text buffer (>= 64B).
+  std::optional<std::string> acquire_ocr_text() noexcept;
+
+  /// Clears vectors (preserving capacity), reclaims OCR buffers, and returns shell to pool.
   void release(pipeline::DetectionResult&& result) noexcept;
 
   [[nodiscard]] std::size_t capacity() const noexcept;
@@ -37,6 +42,7 @@ class ResultPool {
  private:
   std::size_t capacity_ = 0;
   std::vector<pipeline::DetectionResult> free_results_{};
+  std::vector<std::string> free_ocr_texts_{};
   std::size_t in_use_count_ = 0;
   mutable std::mutex mu_{};
 };

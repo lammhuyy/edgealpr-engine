@@ -82,7 +82,11 @@ Pipeline::Pipeline(PipelineOptions options,
                   options_.pixel_format),
       result_pool_(options_.buffer_pool_size, ResultPool::kDefaultMaxDetectionsPerFrame),
       q1_(options_.q1_capacity),
-      q2_(options_.q2_capacity) {}
+      q2_(options_.q2_capacity) {
+  if (processor_ != nullptr) {
+    processor_->attach_result_pool(&result_pool_);
+  }
+}
 
 Pipeline::~Pipeline() {
   stop();

@@ -512,71 +512,75 @@ Status OnnxRuntimeBackend::load(const ModelSpec& spec) {
     impl_->reset_state();
     return Status::Error(StatusCode::kBackendError,
                          std::string("ONNX Runtime load exception: ") + e.what());
+  } catch (...) {
+    impl_->reset_state();
+    return Status::Error(StatusCode::kBackendError,
+                         "ONNX Runtime load failed with unknown exception");
   }
 }
 
 Result<TensorViewSet> OnnxRuntimeBackend::infer(const TensorView& input) {
-  if (!impl_->loaded || impl_->session == nullptr) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kNotLoaded, "OnnxRuntimeBackend::infer() called before load()"));
-  }
-  if (input.data == nullptr) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kInvalidArgument, "Input TensorView.data is null"));
-  }
-  if (input.dtype != impl_->spec.input.dtype) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kDTypeMismatch, "Input TensorView.dtype mismatch"));
-  }
-  if (input.shape.rank != impl_->spec.input.shape.rank) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kShapeMismatch, "Input TensorView rank mismatch"));
-  }
-
-  for (std::size_t d = 1; d < input.shape.rank; ++d) {
-    if (input.shape.dims[d] != impl_->spec.input.shape.dims[d]) {
-      return Result<TensorViewSet>::Error(
-          Status::Error(StatusCode::kShapeMismatch, "Input TensorView static dimension mismatch"));
-    }
-  }
-
-  const std::int64_t batch = input.shape.dims[0];
-  std::size_t slot_idx = 0;
-  if (impl_->has_dynamic_batch) {
-    if (batch < 1 || batch > static_cast<std::int64_t>(impl_->config.max_dynamic_batch)) {
-      return Result<TensorViewSet>::Error(
-          Status::Error(StatusCode::kShapeMismatch,
-                        "Input batch size outside preallocated dynamic batch capacity"));
-    }
-    slot_idx = static_cast<std::size_t>(batch - 1);
-  } else if (batch != impl_->spec.input.shape.dims[0]) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kShapeMismatch, "Input TensorView batch dimension mismatch"));
-  }
-
-  std::size_t expected_bytes = 0;
-  if (!compute_concrete_byte_size(input.shape, input.dtype, expected_bytes) ||
-      input.byte_size != expected_bytes) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kInvalidArgument, "Input TensorView byte_size mismatch"));
-  }
-
-  std::memcpy(impl_->input_storage.data(), input.data, expected_bytes);
-
-  auto& slot = impl_->slots[slot_idx];
   try {
-    impl_->session->Run(impl_->run_options, slot.io_binding);
-  } catch (const Ort::Exception& e) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kBackendError,
-                      std::string("ONNX Runtime inference failed: ") + e.what()));
-  } catch (const std::exception& e) {
-    return Result<TensorViewSet>::Error(
-        Status::Error(StatusCode::kBackendError,
-                      std::string("ONNX Runtime inference exception: ") + e.what()));
-  }
+    if (!impl_ || !impl_->loaded || impl_->session == nullptr) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kNotLoaded, "not loaded"));
+    }
+    if (input.data == nullptr) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kInvalidArgument, "null input"));
+    }
+    if (input.dtype != impl_->spec.input.dtype) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kDTypeMismatch, "dtype mismatch"));
+    }
+    if (input.shape.rank != impl_->spec.input.shape.rank) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kShapeMismatch, "rank mismatch"));
+    }
 
-  return Result<TensorViewSet>::Ok(slot.cached_views);
+    for (std::size_t d = 1; d < input.shape.rank; ++d) {
+      if (input.shape.dims[d] != impl_->spec.input.shape.dims[d]) {
+        return Result<TensorViewSet>::Error(
+            Status::Error(StatusCode::kShapeMismatch, "dim mismatch"));
+      }
+    }
+
+    const std::int64_t batch = input.shape.dims[0];
+    std::size_t slot_idx = 0;
+    if (impl_->has_dynamic_batch) {
+      if (batch < 1 || batch > static_cast<std::int64_t>(impl_->config.max_dynamic_batch)) {
+        return Result<TensorViewSet>::Error(
+            Status::Error(StatusCode::kShapeMismatch, "batch overflow"));
+      }
+      slot_idx = static_cast<std::size_t>(batch - 1);
+    } else if (batch != impl_->spec.input.shape.dims[0]) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kShapeMismatch, "batch mismatch"));
+    }
+
+    std::size_t expected_bytes = 0;
+    if (!compute_concrete_byte_size(input.shape, input.dtype, expected_bytes) ||
+        input.byte_size != expected_bytes) {
+      return Result<TensorViewSet>::Error(
+          Status::Error(StatusCode::kInvalidArgument, "bad byte_size"));
+    }
+
+    std::memcpy(impl_->input_storage.data(), input.data, expected_bytes);
+
+    auto& slot = impl_->slots[slot_idx];
+    impl_->session->Run(impl_->run_options, slot.io_binding);
+
+    return Result<TensorViewSet>::Ok(slot.cached_views);
+  } catch (const Ort::Exception&) {
+    return Result<TensorViewSet>::Error(
+        Status::Error(StatusCode::kBackendError, "ort infer err"));
+  } catch (const std::exception&) {
+    return Result<TensorViewSet>::Error(
+        Status::Error(StatusCode::kBackendError, "std infer err"));
+  } catch (...) {
+    return Result<TensorViewSet>::Error(
+        Status::Error(StatusCode::kBackendError, "ort error"));
+  }
 }
 
 BackendInfo OnnxRuntimeBackend::info() const {

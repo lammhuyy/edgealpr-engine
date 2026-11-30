@@ -162,7 +162,8 @@ bool DetectorPostprocessor::decode(const inference::TensorViewSet& outputs,
   }
 
   const auto& v0 = outputs.tensors[0];
-  if (v0.data == nullptr || v0.shape.rank != 3u) {
+  if (v0.data == nullptr || v0.shape.rank != 3u ||
+      (v0.dtype != inference::DataType::kFloat32 && v0.dtype != inference::DataType::kFloat16)) {
     return false;
   }
 
@@ -181,7 +182,9 @@ bool DetectorPostprocessor::decode(const inference::TensorViewSet& outputs,
     n_cand = static_cast<std::size_t>(v0.shape.dims[1]);
     channels = static_cast<std::size_t>(v0.shape.dims[2]);
   } else {
-    if (outputs.count < 2u || outputs.tensors[1].data == nullptr || v0.shape.dims[1] <= 0) {
+    if (outputs.count < 2u || outputs.tensors[1].data == nullptr || v0.shape.dims[1] <= 0 ||
+        (outputs.tensors[1].dtype != inference::DataType::kFloat32 &&
+         outputs.tensors[1].dtype != inference::DataType::kFloat16)) {
       return false;
     }
     n_cand = static_cast<std::size_t>(v0.shape.dims[1]);

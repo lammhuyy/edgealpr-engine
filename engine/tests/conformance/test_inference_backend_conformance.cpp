@@ -86,7 +86,11 @@ namespace edgealpr::backends::testing {
 
 namespace {
 
-#ifdef EDGEALPR_HAS_ONNXRUNTIME
+bool allow_missing_golden_fixture() noexcept {
+  const char* allow = std::getenv("EDGEALPR_ALLOW_MISSING_GOLDEN");
+  return allow != nullptr && std::strcmp(allow, "1") == 0;
+}
+
 std::string resolve_golden_fixture_dir() {
   if (const char* env_dir = std::getenv("EDGEALPR_GOLDEN_FIXTURE_DIR")) {
     if (env_dir[0] != '\0') {
@@ -99,7 +103,70 @@ std::string resolve_golden_fixture_dir() {
   return {};
 #endif
 }
+
+void verify_hot_path_allocations(inference::IInferenceBackend& backend,
+                                 const inference::TensorView& input,
+                                 bool is_real_backend,
+                                 const std::string& label) {
+  // Warm call before arming trap.
+  ASSERT_TRUE(backend.infer(input).ok()) << label;
+
+#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
+  warmup_backtrace();
+  g_hot_allocs.store(0, std::memory_order_relaxed);
+  g_ort_internal_allocs.store(0, std::memory_order_relaxed);
+  g_trap_allocs.store(true, std::memory_order_release);
+  const auto base_res = backend.infer(input);
+  g_trap_allocs.store(false, std::memory_order_release);
+  ASSERT_TRUE(base_res.ok()) << label;
+  EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
+      << "Hot-path allocations detected in engine/backend code for " << label;
+  const std::uint64_t single_call_ort_allocs =
+      g_ort_internal_allocs.load(std::memory_order_relaxed);
+
+  g_hot_allocs.store(0, std::memory_order_relaxed);
+  g_ort_internal_allocs.store(0, std::memory_order_relaxed);
+  g_trap_allocs.store(true, std::memory_order_release);
+  for (int i = 0; i < 50; ++i) {
+    const auto res = backend.infer(input);
+    ASSERT_TRUE(res.ok()) << label;
+  }
+  g_trap_allocs.store(false, std::memory_order_release);
+  EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
+      << "Hot-path allocations detected in engine/backend code for " << label;
+  const std::uint64_t fifty_call_ort_allocs =
+      g_ort_internal_allocs.load(std::memory_order_relaxed);
+  if (!is_real_backend) {
+    EXPECT_EQ(single_call_ort_allocs, 0u) << label;
+    EXPECT_EQ(fifty_call_ort_allocs, 0u) << label;
+  } else {
+    EXPECT_LE(single_call_ort_allocs, 64u)
+        << "Unexpectedly high per-call ORT-internal allocations for " << label;
+    EXPECT_LE(fifty_call_ort_allocs, single_call_ort_allocs * 50u + 2u)
+        << "Non-linear ORT-internal allocation growth across 50 runs for " << label;
+  }
+#else
+  (void)is_real_backend;
+  for (int i = 0; i < 50; ++i) {
+    const auto res = backend.infer(input);
+    ASSERT_TRUE(res.ok()) << label;
+  }
 #endif
+}
+
+#define EDGEALPR_REQUIRE_VALID_SPEC(param, spec)                                            \
+  do {                                                                                      \
+    if (!(param).make_valid_spec(spec)) {                                                   \
+      if (allow_missing_golden_fixture()) {                                                 \
+        GTEST_SKIP() << "Golden fixture not available for backend " << (param).name;        \
+      }                                                                                     \
+      FAIL() << "EDGEALPR_GOLDEN_FIXTURE_DIR is unset or invalid ('"                        \
+             << resolve_golden_fixture_dir()                                                \
+             << "'). Generate the golden fixture via edgealpr-export golden or set "        \
+                "EDGEALPR_ALLOW_MISSING_GOLDEN=1 to opt out.";                              \
+      return;                                                                               \
+    }                                                                                       \
+  } while (false)
 
 std::size_t dtype_bytes(inference::DataType dtype) noexcept {
   switch (dtype) {
@@ -213,9 +280,7 @@ TEST_P(InferenceBackendConformanceTest, Conf01InferBeforeLoadReturnsNotLoaded) {
 // CONF-05: Query info(), input_shape(), output_shapes() after valid load().
 TEST_P(InferenceBackendConformanceTest, Conf05MetadataMatchesModelSpecAfterLoad) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   const auto status = backend->load(spec);
@@ -245,9 +310,7 @@ TEST_P(InferenceBackendConformanceTest, Conf05MetadataMatchesModelSpecAfterLoad)
 // CONF-06: infer() with nullptr or mismatched byte_size returns kInvalidArgument.
 TEST_P(InferenceBackendConformanceTest, Conf06InvalidInputPointerOrByteSize) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -271,9 +334,7 @@ TEST_P(InferenceBackendConformanceTest, Conf06InvalidInputPointerOrByteSize) {
 // CONF-07: infer() with wrong rank or static dim returns kShapeMismatch.
 TEST_P(InferenceBackendConformanceTest, Conf07WrongRankOrStaticDimReturnsShapeMismatch) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -296,9 +357,7 @@ TEST_P(InferenceBackendConformanceTest, Conf07WrongRankOrStaticDimReturnsShapeMi
 // CONF-08: infer() with wrong DataType returns kDTypeMismatch.
 TEST_P(InferenceBackendConformanceTest, Conf08WrongDataTypeReturnsDTypeMismatch) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -317,9 +376,7 @@ TEST_P(InferenceBackendConformanceTest, Conf08WrongDataTypeReturnsDTypeMismatch)
 // CONF-11: Identical input produces bit-for-bit identical output across 10 invocations.
 TEST_P(InferenceBackendConformanceTest, Conf11DeterministicOutputsAcrossRepeatedCalls) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -356,9 +413,7 @@ TEST_P(InferenceBackendConformanceTest, Conf11DeterministicOutputsAcrossRepeated
 // CONF-12: Output memory remains valid and unaltered until the next infer() call across 100 iterations.
 TEST_P(InferenceBackendConformanceTest, Conf12OutputBufferLifetimeAcross100Calls) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -388,12 +443,11 @@ TEST_P(InferenceBackendConformanceTest, Conf12OutputBufferLifetimeAcross100Calls
   }
 }
 
-// CONF-13: 50 warm infer() calls perform zero heap allocations.
+// CONF-13: 50 warm infer() calls perform zero heap allocations in engine/backend code
+// and strictly bounded, non-growing ORT-internal control allocations for real ORT backend.
 TEST_P(InferenceBackendConformanceTest, Conf13ZeroHeapAllocationsOnHotPath) {
   inference::ModelSpec spec{};
-  if (!GetParam().make_valid_spec(spec)) {
-    GTEST_SKIP() << "Golden fixture not available for backend " << GetParam().name;
-  }
+  EDGEALPR_REQUIRE_VALID_SPEC(GetParam(), spec);
 
   auto backend = GetParam().create();
   ASSERT_TRUE(backend->load(spec).ok());
@@ -402,27 +456,7 @@ TEST_P(InferenceBackendConformanceTest, Conf13ZeroHeapAllocationsOnHotPath) {
   const inference::TensorView input{
       buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name};
 
-  // Warm call.
-  ASSERT_TRUE(backend->infer(input).ok());
-
-#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
-  warmup_backtrace();
-  g_hot_allocs.store(0, std::memory_order_relaxed);
-  g_ort_internal_allocs.store(0, std::memory_order_relaxed);
-  g_trap_allocs.store(true, std::memory_order_release);
-#endif
-  for (int i = 0; i < 50; ++i) {
-    const auto res = backend->infer(input);
-    ASSERT_TRUE(res.ok());
-  }
-#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
-  g_trap_allocs.store(false, std::memory_order_release);
-  EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
-      << "Hot-path allocations detected in engine/backend code for " << GetParam().name;
-  if (!GetParam().is_real_backend) {
-    EXPECT_EQ(g_ort_internal_allocs.load(std::memory_order_relaxed), 0u);
-  }
-#endif
+  verify_hot_path_allocations(*backend, input, GetParam().is_real_backend, GetParam().name);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -536,7 +570,13 @@ TEST(FakeBackendSpecificTest, Conf06DynamicInputShapeValidatesConcreteByteSize) 
 TEST(OnnxRuntimeGoldenConformanceTest, Conf02To04StartupValidationRejectsMissingTamperedAndMismatched) {
   const std::string dir = resolve_golden_fixture_dir();
   if (dir.empty() || !std::filesystem::exists(dir)) {
-    GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+    if (allow_missing_golden_fixture()) {
+      GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+    }
+    FAIL() << "EDGEALPR_GOLDEN_FIXTURE_DIR is unset or invalid ('" << dir
+           << "'). Generate the golden fixture via edgealpr-export golden or set "
+              "EDGEALPR_ALLOW_MISSING_GOLDEN=1 to opt out.";
+    return;
   }
 
   const auto pkg_res = model_package::load_model_package(dir, true);
@@ -591,7 +631,13 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf02To04StartupValidationRejectsMissing
 TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceWithinTolerance) {
   const std::string dir = resolve_golden_fixture_dir();
   if (dir.empty() || !std::filesystem::exists(dir)) {
-    GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+    if (allow_missing_golden_fixture()) {
+      GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+    }
+    FAIL() << "EDGEALPR_GOLDEN_FIXTURE_DIR is unset or invalid ('" << dir
+           << "'). Generate the golden fixture via edgealpr-export golden or set "
+              "EDGEALPR_ALLOW_MISSING_GOLDEN=1 to opt out.";
+    return;
   }
 
   const auto pkg_res = model_package::load_model_package(dir, true);
@@ -682,21 +728,7 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceW
     }
 
     // Also verify CONF-13 zero-allocation hot path on golden detector and dynamic-batch OCR inputs.
-#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
-    warmup_backtrace();
-    g_hot_allocs.store(0, std::memory_order_relaxed);
-    g_ort_internal_allocs.store(0, std::memory_order_relaxed);
-    g_trap_allocs.store(true, std::memory_order_release);
-#endif
-    for (int i = 0; i < 50; ++i) {
-      const auto warm_res = backend.infer(input_view);
-      ASSERT_TRUE(warm_res.ok());
-    }
-#ifdef EDGEALPR_ACTIVE_ALLOC_TRAP
-    g_trap_allocs.store(false, std::memory_order_release);
-    EXPECT_EQ(g_hot_allocs.load(std::memory_order_relaxed), 0u)
-        << "Non-zero engine/backend allocations in infer() for golden case " << gc.id;
-#endif
+    verify_hot_path_allocations(backend, input_view, true, gc.id);
   }
 }
 

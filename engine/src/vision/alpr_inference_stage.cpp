@@ -9,6 +9,23 @@
 
 namespace edgealpr::vision {
 
+namespace {
+
+std::size_t clamp_utf8_boundary(const char* data,
+                                std::size_t len,
+                                std::size_t max_bytes) noexcept {
+  if (len <= max_bytes) {
+    return len;
+  }
+  std::size_t cut = max_bytes;
+  while (cut > 0u && (static_cast<unsigned char>(data[cut]) & 0xC0u) == 0x80u) {
+    --cut;
+  }
+  return cut;
+}
+
+}  // namespace
+
 bool AlprInferenceStage::initialize(const model_package::PackageModelEntry& det_entry,
                                     std::unique_ptr<inference::IInferenceBackend> det_backend,
                                     const model_package::PackageModelEntry& ocr_entry,
@@ -176,10 +193,27 @@ bool AlprInferenceStage::process(const pipeline::Frame& frame,
       continue;
     }
 
-    // Clamp to 15 bytes so std::string stays inside SSO without heap allocation on hot path.
-    const std::size_t sso_len = std::min<std::size_t>(text_len, 15u);
+    const std::size_t valid_len =
+        clamp_utf8_boundary(text_buf.data(), text_len, text_buf.size());
     pipeline::OcrResult ocr_out{};
-    ocr_out.text.assign(text_buf.data(), sso_len);
+    if (valid_len > 15u && result_pool_ != nullptr) {
+      if (auto pooled = result_pool_->acquire_ocr_text()) {
+        ocr_out.text = std::move(*pooled);
+      }
+    }
+    if (valid_len <= 15u || ocr_out.text.capacity() >= valid_len) {
+      ocr_out.text.assign(text_buf.data(), valid_len);
+    } else if (result_pool_ == nullptr) {
+      try {
+        ocr_out.text.assign(text_buf.data(), valid_len);
+      } catch (...) {
+        const std::size_t sso_len = clamp_utf8_boundary(text_buf.data(), valid_len, 15u);
+        ocr_out.text.assign(text_buf.data(), sso_len);
+      }
+    } else {
+      const std::size_t sso_len = clamp_utf8_boundary(text_buf.data(), valid_len, 15u);
+      ocr_out.text.assign(text_buf.data(), sso_len);
+    }
     ocr_out.confidence = ocr_conf;
     out.ocr_results.emplace_back(std::move(ocr_out));
   }

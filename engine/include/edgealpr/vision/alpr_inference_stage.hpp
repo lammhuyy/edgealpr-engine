@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "edgealpr/core/pipeline.hpp"
+#include "edgealpr/core/result_pool.hpp"
 #include "edgealpr/model_package/manifest.hpp"
 #include "edgealpr/vision/detector_postprocess.hpp"
 #include "edgealpr/vision/ocr_postprocess.hpp"
@@ -33,12 +34,17 @@ class AlprInferenceStage final : public core::IFrameProcessor {
                   AlprInferenceStageConfig cfg = {},
                   std::string* error_out = nullptr);
 
+  void attach_result_pool(core::ResultPool* pool) noexcept override {
+    result_pool_ = pool;
+  }
+
   bool process(const pipeline::Frame& frame,
                pipeline::DetectionResult& out) noexcept override;
 
  private:
   bool initialized_ = false;
   AlprInferenceStageConfig cfg_{};
+  core::ResultPool* result_pool_ = nullptr;
 
   std::unique_ptr<inference::IInferenceBackend> det_backend_{};
   std::unique_ptr<inference::IInferenceBackend> ocr_backend_{};

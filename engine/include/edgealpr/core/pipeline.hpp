@@ -60,6 +60,10 @@ class IFrameProcessor {
  public:
   virtual ~IFrameProcessor() = default;
 
+  /// Optional startup hook allowing a processor to borrow preallocated OCR text
+  /// buffers from Pipeline's ResultPool for zero-allocation hot-path strings.
+  virtual void attach_result_pool(ResultPool* pool) noexcept { (void)pool; }
+
   /// Runs inference/postprocessing on `frame` and populates `out` without throwing
   /// or allocating on the hot path. Returns false if inference failed.
   virtual bool process(const pipeline::Frame& frame,
