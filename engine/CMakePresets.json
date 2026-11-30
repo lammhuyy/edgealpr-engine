@@ -103,6 +103,56 @@
       "cacheVariables": {
         "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
       }
+    },
+    {
+      "name": "debug-gst",
+      "displayName": "Debug + GStreamer",
+      "inherits": "debug",
+      "description": "Debug build with GStreamer 1.x capture enabled",
+      "binaryDir": "${sourceDir}/build/debug-gst",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_GSTREAMER": "ON"
+      }
+    },
+    {
+      "name": "debug-ort-gst",
+      "displayName": "Debug + ONNX Runtime + GStreamer",
+      "inherits": "debug-ort",
+      "description": "Debug build with ONNX Runtime and GStreamer 1.x capture enabled",
+      "binaryDir": "${sourceDir}/build/debug-ort-gst",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_GSTREAMER": "ON"
+      }
+    },
+    {
+      "name": "release-ort-gst",
+      "displayName": "Release + ONNX Runtime + GStreamer",
+      "inherits": "release-ort",
+      "description": "Optimized RelWithDebInfo build with ONNX Runtime and GStreamer 1.x capture enabled",
+      "binaryDir": "${sourceDir}/build/release-ort-gst",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_GSTREAMER": "ON"
+      }
+    },
+    {
+      "name": "asan-ubsan-gst",
+      "displayName": "ASan + UBSan + GStreamer",
+      "inherits": "asan-ubsan",
+      "description": "AddressSanitizer and UndefinedBehaviorSanitizer build with GStreamer 1.x capture enabled",
+      "binaryDir": "${sourceDir}/build/asan-ubsan-gst",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_GSTREAMER": "ON"
+      }
+    },
+    {
+      "name": "aarch64-cross-ort-gst",
+      "displayName": "ARM64 (aarch64-linux-gnu) + ONNX Runtime + GStreamer Cross-Compile",
+      "inherits": "aarch64-cross-ort",
+      "description": "Cross-compile preset targeting Raspberry Pi 5 (aarch64) with ONNX Runtime and GStreamer enabled",
+      "binaryDir": "${sourceDir}/build/aarch64-cross-ort-gst",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_GSTREAMER": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -141,6 +191,26 @@
     {
       "name": "aarch64-cross-ort",
       "configurePreset": "aarch64-cross-ort"
+    },
+    {
+      "name": "debug-gst",
+      "configurePreset": "debug-gst"
+    },
+    {
+      "name": "debug-ort-gst",
+      "configurePreset": "debug-ort-gst"
+    },
+    {
+      "name": "release-ort-gst",
+      "configurePreset": "release-ort-gst"
+    },
+    {
+      "name": "asan-ubsan-gst",
+      "configurePreset": "asan-ubsan-gst"
+    },
+    {
+      "name": "aarch64-cross-ort-gst",
+      "configurePreset": "aarch64-cross-ort-gst"
     }
   ],
   "testPresets": [
@@ -189,6 +259,34 @@
     {
       "name": "asan-ubsan-ort",
       "configurePreset": "asan-ubsan-ort",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-gst",
+      "configurePreset": "debug-gst",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-ort-gst",
+      "configurePreset": "debug-ort-gst",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release-ort-gst",
+      "configurePreset": "release-ort-gst",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan-ubsan-gst",
+      "configurePreset": "asan-ubsan-gst",
       "output": {
         "outputOnFailure": true
       }

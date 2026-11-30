@@ -162,4 +162,13 @@ bool SignalHandler::was_signaled() const noexcept {
   return wait_for_sigint(std::chrono::milliseconds(0)) == SignalWaitResult::kSignaled;
 }
 
+void SignalHandler::notify_wakeup() const noexcept {
+  if (write_fd_ < 0) {
+    return;
+  }
+  const char byte = 1;
+  const ssize_t ignored = ::write(write_fd_, &byte, 1);
+  (void)ignored;
+}
+
 }  // namespace edgealpr::io

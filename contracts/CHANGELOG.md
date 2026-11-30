@@ -5,6 +5,12 @@ All EdgeALPR contracts follow [Semantic Versioning](https://semver.org/):
 - `MINOR`: backward-compatible addition.
 - `PATCH`: clarification or non-functional fix.
 
+## 0.2.0 — 2026-11-30
+
+Backward-compatible minor update to `external-outputs` (`runtime_config.schema.json`):
+- Added `"capture"` block supporting `source: "synthetic" | "file" | "camera"`, file playback fields (`file_path`, `playback_mode`, `loop`), live camera defaults (`1280x720` @ `30 fps`, `BGR8`, `camera_name`), and configurable bounded exponential backoff (`backoff_initial_ms`, `backoff_max_ms`, `backoff_multiplier`).
+- Retained legacy `"camera"` key as a mutually exclusive alias for `0.1.0` compatibility.
+
 ## 0.1.0 — 2026-11-28
 
 Initial shared contracts across the EdgeALPR monorepo:

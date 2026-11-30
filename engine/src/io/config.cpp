@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <set>
@@ -204,6 +205,212 @@ bool parse_pixel_format(const std::string& s, pipeline::PixelFormat& out) noexce
   return false;
 }
 
+bool parse_capture_section(const Json& cap,
+                           const char* section_name,
+                           CaptureConfig& out,
+                           std::string& err) {
+  static const std::set<std::string> kAllAllowed = {
+      "source",           "file_path",        "playback_mode",     "loop",
+      "camera_name",      "width",            "height",            "fps",
+      "pixel_format",     "buffer_pool_size", "backoff_initial_ms", "backoff_max_ms",
+      "backoff_multiplier",
+  };
+  static const std::set<std::string> kMinReq = {"source"};
+  if (!check_object_keys(cap, section_name, kMinReq, kAllAllowed, err)) {
+    return false;
+  }
+
+  auto field_path = [section_name](const char* key) {
+    return std::string(section_name) + "." + key;
+  };
+
+  if (!get_non_empty_string(cap.at("source"), field_path("source").c_str(), out.source, err)) {
+    return false;
+  }
+  if (out.source == "synthetic") {
+    out.source_type = CaptureSourceType::kSynthetic;
+  } else if (out.source == "file") {
+    out.source_type = CaptureSourceType::kFile;
+  } else if (out.source == "camera") {
+    out.source_type = CaptureSourceType::kCamera;
+  } else {
+    err = "Unsupported " + field_path("source") + " '" + out.source +
+          "' (expected 'synthetic', 'file', or 'camera')";
+    return false;
+  }
+
+  auto forbid_keys = [&](const std::set<std::string>& forbidden) -> bool {
+    for (const auto& key : forbidden) {
+      if (cap.contains(key)) {
+        err = "Field '" + field_path(key.c_str()) + "' is not valid for " +
+              field_path("source") + "='" + out.source + "'";
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (out.source_type == CaptureSourceType::kSynthetic) {
+    static const std::set<std::string> kReq = {
+        "source", "width", "height", "fps", "pixel_format", "buffer_pool_size",
+    };
+    static const std::set<std::string> kForbidden = {
+        "file_path",          "playback_mode",     "loop",
+        "camera_name",        "backoff_initial_ms", "backoff_max_ms",
+        "backoff_multiplier",
+    };
+    if (!check_object_keys(cap, section_name, kReq, kAllAllowed, err) ||
+        !forbid_keys(kForbidden)) {
+      return false;
+    }
+  } else if (out.source_type == CaptureSourceType::kFile) {
+    static const std::set<std::string> kReq = {
+        "source", "file_path", "width", "height", "fps", "pixel_format", "buffer_pool_size",
+    };
+    static const std::set<std::string> kForbidden = {
+        "camera_name", "backoff_initial_ms", "backoff_max_ms", "backoff_multiplier",
+    };
+    if (!check_object_keys(cap, section_name, kReq, kAllAllowed, err) ||
+        !forbid_keys(kForbidden)) {
+      return false;
+    }
+    if (!get_non_empty_string(cap.at("file_path"), field_path("file_path").c_str(), out.file_path,
+                              err)) {
+      return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path fpath(out.file_path);
+    if (!std::filesystem::exists(fpath, ec) || ec) {
+      err = field_path("file_path") + " does not exist: " + out.file_path;
+      return false;
+    }
+    if (!std::filesystem::is_regular_file(fpath, ec) || ec) {
+      err = field_path("file_path") + " is not a regular file: " + out.file_path;
+      return false;
+    }
+    std::ifstream ifs(out.file_path, std::ios::in | std::ios::binary);
+    if (!ifs.is_open()) {
+      err = field_path("file_path") + " is not readable: " + out.file_path;
+      return false;
+    }
+    if (cap.contains("playback_mode")) {
+      std::string mode_str;
+      if (!get_non_empty_string(cap.at("playback_mode"), field_path("playback_mode").c_str(),
+                                mode_str, err)) {
+        return false;
+      }
+      if (mode_str == "native") {
+        out.playback_mode = PlaybackMode::kNative;
+      } else if (mode_str == "max_speed") {
+        out.playback_mode = PlaybackMode::kMaxSpeed;
+      } else {
+        err = "Invalid " + field_path("playback_mode") + " '" + mode_str +
+              "' (expected 'native' or 'max_speed')";
+        return false;
+      }
+    }
+    if (cap.contains("loop")) {
+      if (!cap.at("loop").is_boolean()) {
+        err = field_path("loop") + " must be a boolean";
+        return false;
+      }
+      out.loop = cap.at("loop").get<bool>();
+    }
+  } else {
+    static const std::set<std::string> kForbidden = {"file_path", "playback_mode", "loop"};
+    if (!forbid_keys(kForbidden)) {
+      return false;
+    }
+    out.width = 1280u;
+    out.height = 720u;
+    out.fps = 30.0;
+    out.pixel_format = pipeline::PixelFormat::kBGR8;
+    out.buffer_pool_size = 16u;
+    out.backoff = BackoffConfig{};
+
+    if (cap.contains("camera_name")) {
+      std::string cam_name;
+      if (!get_non_empty_string(cap.at("camera_name"), field_path("camera_name").c_str(), cam_name,
+                                err)) {
+        return false;
+      }
+      out.camera_name = std::move(cam_name);
+    }
+    if (cap.contains("backoff_initial_ms")) {
+      if (!get_u32_bounded(cap.at("backoff_initial_ms"), field_path("backoff_initial_ms").c_str(),
+                           1, std::numeric_limits<std::uint32_t>::max(), out.backoff.initial_ms,
+                           err)) {
+        return false;
+      }
+    }
+    if (cap.contains("backoff_max_ms")) {
+      if (!get_u32_bounded(cap.at("backoff_max_ms"), field_path("backoff_max_ms").c_str(), 1,
+                           std::numeric_limits<std::uint32_t>::max(), out.backoff.max_ms, err)) {
+        return false;
+      }
+    }
+    if (out.backoff.max_ms < out.backoff.initial_ms) {
+      std::ostringstream oss;
+      oss << field_path("backoff_max_ms") << " (" << out.backoff.max_ms << ") must be >= "
+          << field_path("backoff_initial_ms") << " (" << out.backoff.initial_ms << ")";
+      err = oss.str();
+      return false;
+    }
+    if (cap.contains("backoff_multiplier")) {
+      if (!get_double(cap.at("backoff_multiplier"), field_path("backoff_multiplier").c_str(),
+                      out.backoff.multiplier, err)) {
+        return false;
+      }
+      if (out.backoff.multiplier < 1.0) {
+        err = field_path("backoff_multiplier") + " must be >= 1.0";
+        return false;
+      }
+    }
+  }
+
+  if (cap.contains("width")) {
+    if (!get_u32_bounded(cap.at("width"), field_path("width").c_str(), 1,
+                         std::numeric_limits<std::uint32_t>::max(), out.width, err)) {
+      return false;
+    }
+  }
+  if (cap.contains("height")) {
+    if (!get_u32_bounded(cap.at("height"), field_path("height").c_str(), 1,
+                         std::numeric_limits<std::uint32_t>::max(), out.height, err)) {
+      return false;
+    }
+  }
+  if (cap.contains("fps")) {
+    if (!get_double(cap.at("fps"), field_path("fps").c_str(), out.fps, err)) {
+      return false;
+    }
+    if (out.fps <= 0.0) {
+      err = field_path("fps") + " must be > 0";
+      return false;
+    }
+  }
+  if (cap.contains("pixel_format")) {
+    std::string fmt_str;
+    if (!get_non_empty_string(cap.at("pixel_format"), field_path("pixel_format").c_str(), fmt_str,
+                              err)) {
+      return false;
+    }
+    if (!parse_pixel_format(fmt_str, out.pixel_format)) {
+      err = "Invalid " + field_path("pixel_format") + " '" + fmt_str +
+            "' (expected RGB8, BGR8, NV12, YUV420, or Gray8)";
+      return false;
+    }
+  }
+  if (cap.contains("buffer_pool_size")) {
+    if (!get_u32_bounded(cap.at("buffer_pool_size"), field_path("buffer_pool_size").c_str(), 2,
+                         256, out.buffer_pool_size, err)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 }  // namespace
 
 ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
@@ -223,20 +430,34 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
     return fail("Runtime config root must be a JSON object");
   }
 
-  static const std::set<std::string> kRootKeys = {
-      "contract_version", "camera", "backend", "thread_cpu_pinning",
-      "thresholds", "model_package_path", "logging", "rtsp",
+  static const std::set<std::string> kRootReq = {
+      "contract_version", "backend", "thread_cpu_pinning",
+      "thresholds",       "model_package_path", "logging", "rtsp",
+  };
+  static const std::set<std::string> kRootAllowed = {
+      "contract_version", "capture",  "camera",  "backend", "thread_cpu_pinning",
+      "thresholds",       "model_package_path", "logging", "rtsp",
   };
   std::string err;
-  if (!check_object_keys(root, "root", kRootKeys, kRootKeys, err)) {
+  if (!check_object_keys(root, "root", kRootReq, kRootAllowed, err)) {
     return fail(err);
+  }
+
+  const bool has_capture = root.contains("capture");
+  const bool has_camera = root.contains("camera");
+  if (!has_capture && !has_camera) {
+    return fail("Missing required section 'capture' (or legacy 'camera')");
+  }
+  if (has_capture && has_camera) {
+    return fail("Config must specify either 'capture' or legacy 'camera', not both");
   }
 
   RuntimeConfig cfg{};
   cfg.q1_capacity = q1_capacity;
 
   // 1. contract_version
-  if (!get_non_empty_string(root.at("contract_version"), "contract_version", cfg.contract_version, err)) {
+  if (!get_non_empty_string(root.at("contract_version"), "contract_version", cfg.contract_version,
+                            err)) {
     return fail(err);
   }
   std::uint32_t contract_major = 0;
@@ -245,50 +466,20 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
   }
   if (contract_major != 0) {
     return fail("Unsupported contract_version major " + std::to_string(contract_major) +
-                " (expected major 0 for contract 0.1.0)");
+                " (expected major 0 for contract 0.x.y)");
   }
 
-  // 2. camera
-  {
-    const Json& cam = root.at("camera");
-    static const std::set<std::string> kCamKeys = {
-        "source", "width", "height", "fps", "pixel_format", "buffer_pool_size",
-    };
-    if (!check_object_keys(cam, "camera", kCamKeys, kCamKeys, err)) {
-      return fail(err);
-    }
-    if (!get_non_empty_string(cam.at("source"), "camera.source", cfg.camera.source, err)) {
-      return fail(err);
-    }
-    if (cfg.camera.source != "synthetic") {
-      return fail("Unsupported camera.source '" + cfg.camera.source +
-                  "' (skeleton only supports 'synthetic')");
-    }
-    if (!get_u32_bounded(cam.at("width"), "camera.width", 1,
-                         std::numeric_limits<std::uint32_t>::max(), cfg.camera.width, err) ||
-        !get_u32_bounded(cam.at("height"), "camera.height", 1,
-                         std::numeric_limits<std::uint32_t>::max(), cfg.camera.height, err)) {
-      return fail(err);
-    }
-    if (!get_double(cam.at("fps"), "camera.fps", cfg.camera.fps, err)) {
-      return fail(err);
-    }
-    if (cfg.camera.fps <= 0.0) {
-      return fail("camera.fps must be > 0");
-    }
-    std::string fmt_str;
-    if (!get_non_empty_string(cam.at("pixel_format"), "camera.pixel_format", fmt_str, err)) {
-      return fail(err);
-    }
-    if (!parse_pixel_format(fmt_str, cfg.camera.pixel_format)) {
-      return fail("Invalid camera.pixel_format '" + fmt_str +
-                  "' (expected RGB8, BGR8, NV12, YUV420, or Gray8)");
-    }
-    if (!get_u32_bounded(cam.at("buffer_pool_size"), "camera.buffer_pool_size", 2, 256,
-                         cfg.camera.buffer_pool_size, err)) {
-      return fail(err);
-    }
+  // 2. capture / legacy camera
+  const char* cap_key = has_capture ? "capture" : "camera";
+  if (!parse_capture_section(root.at(cap_key), cap_key, cfg.capture, err)) {
+    return fail(err);
   }
+  cfg.camera.source = cfg.capture.source;
+  cfg.camera.width = cfg.capture.width;
+  cfg.camera.height = cfg.capture.height;
+  cfg.camera.fps = cfg.capture.fps;
+  cfg.camera.pixel_format = cfg.capture.pixel_format;
+  cfg.camera.buffer_pool_size = cfg.capture.buffer_pool_size;
 
   // 3. backend
   {
@@ -331,7 +522,8 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
     }
     if (be.contains("tensorrt_cache_dir")) {
       std::string dir;
-      if (!get_non_empty_string(be.at("tensorrt_cache_dir"), "backend.tensorrt_cache_dir", dir, err)) {
+      if (!get_non_empty_string(be.at("tensorrt_cache_dir"), "backend.tensorrt_cache_dir", dir,
+                                err)) {
         return fail(err);
       }
       cfg.backend.tensorrt_cache_dir = std::move(dir);
@@ -348,7 +540,8 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
       std::uint32_t core = 0;
       const std::string path = "thread_cpu_pinning." + item.key();
       if (!get_u32_bounded(item.value(), path.c_str(), 0,
-                           static_cast<std::uint32_t>(std::numeric_limits<int>::max()), core, err)) {
+                           static_cast<std::uint32_t>(std::numeric_limits<int>::max()), core,
+                           err)) {
         return fail(err);
       }
     }
@@ -424,11 +617,14 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
       return fail(err);
     }
     if (!get_u32_bounded(log.at("max_file_size_mb"), "logging.max_file_size_mb", 1,
-                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.max_file_size_mb, err) ||
+                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.max_file_size_mb,
+                         err) ||
         !get_u32_bounded(log.at("max_rotated_files"), "logging.max_rotated_files", 1,
-                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.max_rotated_files, err) ||
+                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.max_rotated_files,
+                         err) ||
         !get_u32_bounded(log.at("queue_capacity"), "logging.queue_capacity", 1,
-                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.queue_capacity, err)) {
+                         std::numeric_limits<std::uint32_t>::max(), cfg.logging.queue_capacity,
+                         err)) {
       return fail(err);
     }
     cfg.q2_capacity = cfg.logging.queue_capacity;
@@ -507,9 +703,9 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
   // 9. Derived pool sizing invariant
   const std::uint64_t min_pool =
       static_cast<std::uint64_t>(cfg.q1_capacity) + static_cast<std::uint64_t>(cfg.q2_capacity) + 3u;
-  if (static_cast<std::uint64_t>(cfg.camera.buffer_pool_size) < min_pool) {
+  if (static_cast<std::uint64_t>(cfg.capture.buffer_pool_size) < min_pool) {
     std::ostringstream oss;
-    oss << "camera.buffer_pool_size (" << cfg.camera.buffer_pool_size
+    oss << cap_key << ".buffer_pool_size (" << cfg.capture.buffer_pool_size
         << ") is undersized: must be >= q1_capacity (" << cfg.q1_capacity
         << ") + logging.queue_capacity (" << cfg.q2_capacity << ") + 3 = " << min_pool;
     return fail(oss.str());
@@ -537,11 +733,11 @@ ConfigLoadResult load_runtime_config_from_file(const std::string& file_path,
 
 core::PipelineOptions to_pipeline_options(const RuntimeConfig& config) {
   core::PipelineOptions opts{};
-  opts.width = config.camera.width;
-  opts.height = config.camera.height;
-  opts.fps = config.camera.fps;
-  opts.pixel_format = config.camera.pixel_format;
-  opts.buffer_pool_size = config.camera.buffer_pool_size;
+  opts.width = config.capture.width;
+  opts.height = config.capture.height;
+  opts.fps = config.capture.fps;
+  opts.pixel_format = config.capture.pixel_format;
+  opts.buffer_pool_size = config.capture.buffer_pool_size;
   opts.q1_capacity = config.q1_capacity;
   opts.q2_capacity = config.q2_capacity;
   opts.pin_threads = true;

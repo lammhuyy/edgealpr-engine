@@ -1,12 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://edgealpr.local/contracts/external-outputs/0.1.0/runtime_config.schema.json",
+  "$id": "https://edgealpr.local/contracts/external-outputs/0.2.0/runtime_config.schema.json",
   "title": "EdgeALPR Engine Runtime Configuration",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "contract_version",
-    "camera",
     "backend",
     "thread_cpu_pinning",
     "thresholds",
@@ -14,20 +13,41 @@
     "logging",
     "rtsp"
   ],
-  "properties": {
-    "contract_version": {
-      "type": "string",
-      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
-    },
-    "camera": {
+  "oneOf": [
+    { "required": ["capture"] },
+    { "required": ["camera"] }
+  ],
+  "$defs": {
+    "captureConfig": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["source", "width", "height", "fps", "pixel_format", "buffer_pool_size"],
+      "required": ["source"],
       "properties": {
         "source": {
           "type": "string",
+          "enum": ["synthetic", "file", "camera"],
+          "description": "Frame capture source type."
+        },
+        "file_path": {
+          "type": "string",
           "minLength": 1,
-          "description": "Device path (e.g., /dev/video0), RTSP/file URI, or 'synthetic'."
+          "description": "Local video file path when source is 'file'."
+        },
+        "playback_mode": {
+          "type": "string",
+          "enum": ["native", "max_speed"],
+          "default": "native",
+          "description": "Playback pacing when source is 'file'."
+        },
+        "loop": {
+          "type": "boolean",
+          "default": false,
+          "description": "Restart playback at end-of-stream when source is 'file'."
+        },
+        "camera_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional libcamerasrc camera-name when source is 'camera'."
         },
         "width": { "type": "integer", "minimum": 1 },
         "height": { "type": "integer", "minimum": 1 },
@@ -36,9 +56,65 @@
           "type": "string",
           "enum": ["RGB8", "BGR8", "NV12", "YUV420", "Gray8"]
         },
-        "buffer_pool_size": { "type": "integer", "minimum": 2, "maximum": 256 }
-      }
+        "buffer_pool_size": { "type": "integer", "minimum": 2, "maximum": 256 },
+        "backoff_initial_ms": { "type": "integer", "minimum": 1 },
+        "backoff_max_ms": { "type": "integer", "minimum": 1 },
+        "backoff_multiplier": { "type": "number", "minimum": 1.0 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "source": { "const": "synthetic" } } },
+          "then": {
+            "required": ["source", "width", "height", "fps", "pixel_format", "buffer_pool_size"],
+            "not": {
+              "anyOf": [
+                { "required": ["file_path"] },
+                { "required": ["playback_mode"] },
+                { "required": ["loop"] },
+                { "required": ["camera_name"] },
+                { "required": ["backoff_initial_ms"] },
+                { "required": ["backoff_max_ms"] },
+                { "required": ["backoff_multiplier"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "source": { "const": "file" } } },
+          "then": {
+            "required": ["source", "file_path", "width", "height", "fps", "pixel_format", "buffer_pool_size"],
+            "not": {
+              "anyOf": [
+                { "required": ["camera_name"] },
+                { "required": ["backoff_initial_ms"] },
+                { "required": ["backoff_max_ms"] },
+                { "required": ["backoff_multiplier"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "source": { "const": "camera" } } },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["file_path"] },
+                { "required": ["playback_mode"] },
+                { "required": ["loop"] }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
     },
+    "capture": { "$ref": "#/$defs/captureConfig" },
+    "camera": { "$ref": "#/$defs/captureConfig" },
     "backend": {
       "type": "object",
       "additionalProperties": false,

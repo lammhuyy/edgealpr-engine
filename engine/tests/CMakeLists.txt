@@ -61,6 +61,17 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_jsonl_writer.cpp" AND TARGET ed
   )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_frame_copy.cpp" AND TARGET edgealpr_capture)
+  edgealpr_add_gtest(test_frame_copy
+    unit/test_frame_copy.cpp
+    edgealpr_capture
+    edgealpr_core
+  )
+  target_compile_definitions(test_frame_copy PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
 # Feature 002: Model Package, Vision, ONNX Runtime Backend, and Golden Conformance tests.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_sha256.cpp" AND TARGET edgealpr_model_package)
   edgealpr_add_gtest(test_sha256

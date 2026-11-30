@@ -133,7 +133,7 @@ TEST(ConfigLoaderTest, RejectsInvalidBoundsNegativeCoreAndNonSkeletonOptions) {
     EXPECT_FALSE(load_runtime_config_from_string(neg_core).ok);
   }
 
-  // Non-synthetic camera source fails loudly.
+  // Unknown camera/capture source fails loudly.
   {
     std::string real_cam = make_valid_json();
     real_cam.replace(real_cam.find(R"("synthetic")"), 11, R"("/dev/video0")");
@@ -216,6 +216,186 @@ TEST(ConfigLoaderTest, AcceptsOnnxRuntimeBackendConfigAndExampleFile) {
   EXPECT_EQ(example_res.config.backend.type, "onnxruntime");
   EXPECT_EQ(example_res.config.backend.precision, inference::Precision::kFp32);
 #endif
+}
+
+TEST(ConfigLoaderTest, ParsesCaptureSyntheticFileAndCameraDefaults) {
+  // 1. Canonical "capture" key with synthetic source.
+  {
+    std::string json = make_valid_json();
+    const auto pos = json.find(R"("camera": {)");
+    ASSERT_NE(pos, std::string::npos);
+    json.replace(pos, 8, R"("capture")");
+    const auto res = load_runtime_config_from_string(json);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.capture.source_type, CaptureSourceType::kSynthetic);
+    EXPECT_EQ(res.config.capture.source, "synthetic");
+  }
+
+  // 2. Capture source "file" with existing tiny_test_clip.mkv.
+#ifdef EDGEALPR_SOURCE_DIR
+  {
+    const std::string clip_path =
+        std::string(EDGEALPR_SOURCE_DIR) + "/tests/fixtures/tiny_test_clip.mkv";
+    const std::string file_json = R"({
+      "contract_version": "0.1.0",
+      "capture": {
+        "source": "file",
+        "file_path": ")" + clip_path + R"(",
+        "playback_mode": "max_speed",
+        "loop": true,
+        "width": 160,
+        "height": 120,
+        "fps": 15.0,
+        "pixel_format": "BGR8",
+        "buffer_pool_size": 16
+      },
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+    const auto res = load_runtime_config_from_string(file_json);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.capture.source_type, CaptureSourceType::kFile);
+    EXPECT_EQ(res.config.capture.file_path, clip_path);
+    EXPECT_EQ(res.config.capture.playback_mode, PlaybackMode::kMaxSpeed);
+    EXPECT_TRUE(res.config.capture.loop);
+  }
+#endif
+
+  // 3. Capture source "camera" applies 1280x720@30fps BGR8 + backoff defaults.
+  {
+    const std::string cam_default_json = R"({
+      "contract_version": "0.1.0",
+      "capture": {
+        "source": "camera"
+      },
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+    const auto res = load_runtime_config_from_string(cam_default_json);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.capture.source_type, CaptureSourceType::kCamera);
+    EXPECT_EQ(res.config.capture.width, 1280u);
+    EXPECT_EQ(res.config.capture.height, 720u);
+    EXPECT_DOUBLE_EQ(res.config.capture.fps, 30.0);
+    EXPECT_EQ(res.config.capture.pixel_format, pipeline::PixelFormat::kBGR8);
+    EXPECT_EQ(res.config.capture.buffer_pool_size, 16u);
+    EXPECT_EQ(res.config.capture.backoff.initial_ms, 250u);
+    EXPECT_EQ(res.config.capture.backoff.max_ms, 10000u);
+    EXPECT_DOUBLE_EQ(res.config.capture.backoff.multiplier, 2.0);
+  }
+
+  // 4. Custom camera_name and backoff overrides.
+  {
+    const std::string cam_custom_json = R"({
+      "contract_version": "0.2.0",
+      "capture": {
+        "source": "camera",
+        "camera_name": "/base/axi/pcie@120000/rp1/i2c@88000/imx708@1a",
+        "width": 1920,
+        "height": 1080,
+        "fps": 25.0,
+        "pixel_format": "NV12",
+        "buffer_pool_size": 12,
+        "backoff_initial_ms": 100,
+        "backoff_max_ms": 5000,
+        "backoff_multiplier": 1.5
+      },
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+    const auto res = load_runtime_config_from_string(cam_custom_json);
+    ASSERT_TRUE(res.ok) << res.error;
+    ASSERT_TRUE(res.config.capture.camera_name.has_value());
+    EXPECT_EQ(*res.config.capture.camera_name, "/base/axi/pcie@120000/rp1/i2c@88000/imx708@1a");
+    EXPECT_EQ(res.config.capture.width, 1920u);
+    EXPECT_EQ(res.config.capture.height, 1080u);
+    EXPECT_DOUBLE_EQ(res.config.capture.fps, 25.0);
+    EXPECT_EQ(res.config.capture.pixel_format, pipeline::PixelFormat::kNV12);
+    EXPECT_EQ(res.config.capture.backoff.initial_ms, 100u);
+    EXPECT_EQ(res.config.capture.backoff.max_ms, 5000u);
+    EXPECT_DOUBLE_EQ(res.config.capture.backoff.multiplier, 1.5);
+  }
+}
+
+TEST(ConfigLoaderTest, RejectsInvalidCaptureSectionsFilePathsAndBackoffBounds) {
+  auto base_capture = [](const std::string& capture_obj) {
+    return std::string(R"({
+      "contract_version": "0.1.0",
+      "capture": )") + capture_obj + R"(,
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+  };
+
+  // Both "capture" and "camera" present -> error.
+  {
+    std::string both = make_valid_json();
+    both.insert(both.find(R"("camera":)"),
+                R"("capture": {"source": "camera"}, )");
+    EXPECT_FALSE(load_runtime_config_from_string(both).ok);
+  }
+
+  // Neither "capture" nor "camera" -> error.
+  {
+    const std::string neither = R"({
+      "contract_version": "0.1.0",
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+    EXPECT_FALSE(load_runtime_config_from_string(neither).ok);
+  }
+
+  // Missing file_path or directory path in "file" mode.
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "file", "file_path": "/tmp/does_not_exist_edgealpr_video.mkv", "width": 160, "height": 120, "fps": 15.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "file", "file_path": "/tmp", "width": 160, "height": 120, "fps": 15.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+
+#ifdef EDGEALPR_SOURCE_DIR
+  const std::string clip_path =
+      std::string(EDGEALPR_SOURCE_DIR) + "/tests/fixtures/tiny_test_clip.mkv";
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      std::string(R"({"source": "file", "file_path": ")") + clip_path +
+      R"(", "playback_mode": "turbo", "width": 160, "height": 120, "fps": 15.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      std::string(R"({"source": "file", "file_path": ")") + clip_path +
+      R"(", "loop": "yes", "width": 160, "height": 120, "fps": 15.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      std::string(R"({"source": "file", "file_path": ")") + clip_path +
+      R"(", "backoff_max_ms": 5000, "width": 160, "height": 120, "fps": 15.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+#endif
+
+  // Cross-source forbidden keys & invalid backoff bounds.
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "synthetic", "loop": true, "width": 640, "height": 480, "fps": 30.0, "pixel_format": "BGR8", "buffer_pool_size": 16})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "camera", "file_path": "/tmp/a.mkv"})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "camera", "backoff_initial_ms": 0})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "camera", "backoff_initial_ms": 500, "backoff_max_ms": 400})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(base_capture(
+      R"({"source": "camera", "backoff_multiplier": 0.5})")).ok);
 }
 
 }  // namespace edgealpr::io::testing

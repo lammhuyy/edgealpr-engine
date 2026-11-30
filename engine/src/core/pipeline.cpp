@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "edgealpr/core/process_memory.hpp"
+
 namespace edgealpr::core {
 
 namespace {
@@ -123,6 +125,7 @@ void Pipeline::start() {
     }
     throw PinningError(describe_pin_error("logger/output", options_.output_core, rc3));
   }
+  rss_start_bytes_ = read_process_rss_bytes();
 }
 
 void Pipeline::stop() {
@@ -141,8 +144,10 @@ void Pipeline::stop() {
     t1_capture_.join();
   }
 
-  // 2. Signal Stage 2 to stop, close Q1, join T2, and evict any unstarted Q1 frames.
-  stop_infer_.store(true, std::memory_order_release);
+  // 2. On fast stop (SIGINT/stop), cancel pending inference in Q1; on natural file EOS, let T2 drain Q1.
+  if (!capture_eos_.load(std::memory_order_acquire)) {
+    stop_infer_.store(true, std::memory_order_release);
+  }
   q1_.close();
   if (t2_inference_.joinable()) {
     t2_inference_.join();
@@ -168,6 +173,7 @@ void Pipeline::stop() {
   }
 
   sink_->flush();
+  rss_end_bytes_ = read_process_rss_bytes();
 }
 
 void Pipeline::run_capture(std::promise<int>* pin_promise) {
@@ -188,6 +194,11 @@ void Pipeline::run_capture(std::promise<int>* pin_promise) {
     if (status == FrameProduceStatus::kStopped) {
       break;
     }
+    if (status == FrameProduceStatus::kEndOfStream) {
+      capture_eos_.store(true, std::memory_order_release);
+      q1_.close();
+      break;
+    }
     if (status == FrameProduceStatus::kPoolExhausted) {
       frames_produced_.fetch_add(1, std::memory_order_relaxed);
       dropped_pool_exhausted_.fetch_add(1, std::memory_order_relaxed);
@@ -200,6 +211,15 @@ void Pipeline::run_capture(std::promise<int>* pin_promise) {
       frame_pool_.release(evicted->buffer);
     }
     stage1_hist_.record_ns(steady_now_ns() - capture_ts);
+  }
+
+  source_->close();
+  if (capture_eos_.load(std::memory_order_acquire) && options_.on_capture_eos) {
+    try {
+      options_.on_capture_eos();
+    } catch (...) {
+      // Never throw out of capture thread.
+    }
   }
 }
 
@@ -420,6 +440,13 @@ PipelineMetrics Pipeline::collect_metrics() const {
   metrics.dropped_shutdown = snap.dropped_shutdown;
   metrics.pool_capacity = snap.pool_capacity;
   metrics.pool_in_use_at_shutdown = snap.pool_in_use;
+  if (source_ != nullptr) {
+    const auto stats = source_->capture_stats();
+    metrics.capture_errors = stats.errors;
+    metrics.capture_retries = stats.retries;
+  }
+  metrics.rss_start_bytes = rss_start_bytes_;
+  metrics.rss_end_bytes = rss_end_bytes_;
   metrics.q1 = snap.q1;
   metrics.q2 = snap.q2;
   return metrics;

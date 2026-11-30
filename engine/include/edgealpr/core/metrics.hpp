@@ -69,6 +69,11 @@ struct PipelineMetrics {
   std::size_t pool_capacity = 0;
   std::size_t pool_in_use_at_shutdown = 0;
 
+  std::uint64_t capture_errors = 0;
+  std::uint64_t capture_retries = 0;
+  std::uint64_t rss_start_bytes = 0;
+  std::uint64_t rss_end_bytes = 0;
+
   QueueSnapshot q1{};
   QueueSnapshot q2{};
 

@@ -181,6 +181,19 @@ std::string PipelineMetrics::format_shutdown_report() const {
   oss << "  capacity:              " << pool_capacity << '\n';
   oss << "  in_use_at_shutdown:    " << pool_in_use_at_shutdown << '\n';
 
+  oss << "Capture:\n";
+  oss << "  errors:                " << capture_errors << '\n';
+  oss << "  retries:               " << capture_retries << '\n';
+
+  const std::uint64_t rss_start_kb = rss_start_bytes / 1024u;
+  const std::uint64_t rss_end_kb = rss_end_bytes / 1024u;
+  const std::int64_t rss_delta_kb =
+      static_cast<std::int64_t>(rss_end_kb) - static_cast<std::int64_t>(rss_start_kb);
+  oss << "Memory (RSS):\n";
+  oss << "  start_kb:              " << rss_start_kb << '\n';
+  oss << "  end_kb:                " << rss_end_kb << '\n';
+  oss << "  delta_kb:              " << rss_delta_kb << '\n';
+
   oss << "Queues:\n";
   format_queue_line(oss, "q1_cap_to_infer", q1);
   format_queue_line(oss, "q2_infer_to_out", q2);

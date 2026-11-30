@@ -11,6 +11,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 option(EDGEALPR_ENABLE_ONNXRUNTIME "Enable ONNX Runtime backend" OFF)
 option(EDGEALPR_ENABLE_TENSORRT "Enable TensorRT backend" OFF)
 option(EDGEALPR_ENABLE_RTSP "Enable RTSP streaming output" OFF)
+option(EDGEALPR_ENABLE_GSTREAMER "Enable GStreamer video file and Pi camera capture" OFF)
 option(EDGEALPR_BUILD_TESTS "Build GoogleTest suites" ON)
 option(EDGEALPR_ALLOW_FETCHCONTENT "Allow FetchContent fallback for missing dependencies" ON)
 set(EDGEALPR_GOLDEN_FIXTURE_DIR "" CACHE PATH "Path to toolkit-generated golden test package")
@@ -54,6 +55,7 @@ set(EDGEALPR_CORE_SOURCES
 )
 foreach(_core_opt IN ITEMS
   src/core/metrics.cpp
+  src/core/process_memory.cpp
   src/core/thread_pinning.cpp
   src/core/pipeline.cpp
 )
@@ -193,6 +195,54 @@ if(EDGEALPR_IO_SOURCES)
   )
 endif()
 
+# Capture library (GStreamer-free copy/backoff core + optional GStreamer 1.x sources).
+set(EDGEALPR_CAPTURE_SOURCES)
+foreach(_cap_src IN ITEMS
+  src/capture/frame_copy.cpp
+  src/capture/retrying_frame_source.cpp
+  src/capture/source_factory.cpp
+)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_cap_src}")
+    list(APPEND EDGEALPR_CAPTURE_SOURCES "${_cap_src}")
+  endif()
+endforeach()
+
+if(EDGEALPR_ENABLE_GSTREAMER)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET
+    gstreamer-1.0>=1.16
+    gstreamer-app-1.0>=1.16
+    gstreamer-video-1.0>=1.16
+  )
+  foreach(_gst_src IN ITEMS
+    src/capture/gst_file_source.cpp
+    src/capture/gst_camera_session.cpp
+  )
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_gst_src}")
+      list(APPEND EDGEALPR_CAPTURE_SOURCES "${_gst_src}")
+    endif()
+  endforeach()
+endif()
+
+if(EDGEALPR_CAPTURE_SOURCES AND TARGET edgealpr_io)
+  add_library(edgealpr_capture STATIC ${EDGEALPR_CAPTURE_SOURCES})
+  target_include_directories(edgealpr_capture PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(edgealpr_capture
+    PUBLIC
+      edgealpr_contracts
+      edgealpr_core
+      edgealpr_io
+    PRIVATE
+      edgealpr_warnings
+  )
+  if(EDGEALPR_ENABLE_GSTREAMER)
+    target_link_libraries(edgealpr_capture PRIVATE PkgConfig::GSTREAMER)
+    target_compile_definitions(edgealpr_capture PRIVATE EDGEALPR_HAS_GSTREAMER=1)
+  endif()
+endif()
+
 # Engine executable (enabled once src/main.cpp is present).
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" AND TARGET edgealpr_backends AND TARGET edgealpr_io)
   add_executable(edgealpr_engine src/main.cpp)
@@ -203,6 +253,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" AND TARGET edgealpr_backend
       edgealpr_io
       edgealpr_warnings
   )
+  if(TARGET edgealpr_capture)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_capture)
+  endif()
   if(TARGET edgealpr_model_package)
     target_link_libraries(edgealpr_engine PRIVATE edgealpr_model_package)
   endif()

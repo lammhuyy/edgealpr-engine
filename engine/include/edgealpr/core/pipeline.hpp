@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
@@ -21,7 +22,13 @@ namespace edgealpr::core {
 enum class FrameProduceStatus : std::uint8_t {
   kProduced = 0,
   kPoolExhausted,
+  kEndOfStream,
   kStopped,
+};
+
+struct CaptureSourceStats {
+  std::uint64_t errors = 0;
+  std::uint64_t retries = 0;
 };
 
 /// Abstract frame capture source owned exclusively by Thread 1 (capture).
@@ -36,8 +43,14 @@ class IFrameSource {
                                      const std::atomic<bool>& stop_requested,
                                      pipeline::Frame& out_frame) noexcept = 0;
 
-  /// Wakes `produce()` if it is waiting on a frame cadence timer.
+  /// Wakes `produce()` if it is waiting on a frame cadence timer or retry backoff.
   virtual void notify_stop() noexcept = 0;
+
+  /// Optional T1-only teardown invoked right before Thread 1 exits.
+  virtual void close() noexcept {}
+
+  /// Returns monotonic fault/retry counters owned by the source.
+  [[nodiscard]] virtual CaptureSourceStats capture_stats() const noexcept { return {}; }
 };
 
 /// Abstract result output sink owned exclusively by Thread 3 (output).
@@ -85,6 +98,7 @@ struct PipelineOptions {
   int output_core = 2;
   std::string model_package_version = "0.1.0";
   std::string backend_name = "fake";
+  std::function<void()> on_capture_eos{};
 };
 
 struct PipelineCountersSnapshot {
@@ -169,6 +183,10 @@ class Pipeline {
   std::atomic<bool> stopped_{false};
   std::atomic<bool> stop_capture_{false};
   std::atomic<bool> stop_infer_{false};
+  std::atomic<bool> capture_eos_{false};
+
+  std::uint64_t rss_start_bytes_ = 0;
+  std::uint64_t rss_end_bytes_ = 0;
 
   std::atomic<std::uint64_t> frames_produced_{0};
   std::atomic<std::uint64_t> frames_processed_{0};

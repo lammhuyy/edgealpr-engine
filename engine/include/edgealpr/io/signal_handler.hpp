@@ -31,6 +31,9 @@ class SignalHandler {
   /// Returns true if SIGINT has already arrived without blocking.
   [[nodiscard]] bool was_signaled() const noexcept;
 
+  /// Wakes a blocked wait_for_sigint() caller via the self-pipe (e.g. on file EOS).
+  void notify_wakeup() const noexcept;
+
  private:
   int read_fd_ = -1;
   int write_fd_ = -1;
