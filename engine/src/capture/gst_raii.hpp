@@ -26,6 +26,14 @@ struct GstElementDeleter {
   }
 };
 
+struct GstElementFactoryDeleter {
+  void operator()(GstElementFactory* factory) const noexcept {
+    if (factory != nullptr) {
+      gst_object_unref(factory);
+    }
+  }
+};
+
 struct GstBusDeleter {
   void operator()(GstBus* bus) const noexcept {
     if (bus != nullptr) {
@@ -83,6 +91,7 @@ struct GCharDeleter {
 };
 
 using GstElementPtr = std::unique_ptr<GstElement, GstElementDeleter>;
+using GstElementFactoryPtr = std::unique_ptr<GstElementFactory, GstElementFactoryDeleter>;
 using GstBusPtr = std::unique_ptr<GstBus, GstBusDeleter>;
 using GstPadPtr = std::unique_ptr<GstPad, GstPadDeleter>;
 using GstCapsPtr = std::unique_ptr<GstCaps, GstCapsDeleter>;

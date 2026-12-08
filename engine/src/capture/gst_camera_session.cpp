@@ -1,6 +1,7 @@
 #include "edgealpr/capture/gst_camera_session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -124,9 +125,29 @@ bool GStreamerCameraSession::open(const std::atomic<bool>& stop_requested) noexc
       return false;
     }
 
+    if (stop_requested.load(std::memory_order_acquire) ||
+        impl_->stop_notified.load(std::memory_order_acquire)) {
+      gst_element_set_state(pipeline.get(), GST_STATE_NULL);
+      return false;
+    }
+
     if (rc == GST_STATE_CHANGE_ASYNC) {
-      const GstStateChangeReturn wait_rc =
-          gst_element_get_state(pipeline.get(), nullptr, nullptr, 3 * GST_SECOND);
+      constexpr auto kStartupTimeout = std::chrono::milliseconds(3000);
+      constexpr GstClockTime kStepTimeoutNs = 50 * GST_MSECOND;
+      const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+      GstStateChangeReturn wait_rc = GST_STATE_CHANGE_ASYNC;
+      while (wait_rc == GST_STATE_CHANGE_ASYNC) {
+        if (stop_requested.load(std::memory_order_acquire) ||
+            impl_->stop_notified.load(std::memory_order_acquire)) {
+          gst_element_set_state(pipeline.get(), GST_STATE_NULL);
+          return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+          gst_element_set_state(pipeline.get(), GST_STATE_NULL);
+          return false;
+        }
+        wait_rc = gst_element_get_state(pipeline.get(), nullptr, nullptr, kStepTimeoutNs);
+      }
       if (wait_rc == GST_STATE_CHANGE_FAILURE) {
         gst_element_set_state(pipeline.get(), GST_STATE_NULL);
         return false;
@@ -188,7 +209,7 @@ SessionPullStatus GStreamerCameraSession::pull_frame(core::FrameBufferPool& pool
         return SessionPullStatus::kError;
       }
 
-      RawPlaneView planes[3]{};
+      std::array<RawPlaneView, 3> planes{};
       for (guint p = 0; p < n_planes; ++p) {
         const gint stride = GST_VIDEO_FRAME_PLANE_STRIDE(&gf, p);
         const gint comp_h = GST_VIDEO_FRAME_COMP_HEIGHT(&gf, p);
@@ -209,7 +230,8 @@ SessionPullStatus GStreamerCameraSession::pull_frame(core::FrameBufferPool& pool
       }
 
       if (!copy_video_planes_to_pool(impl_->cfg.width, impl_->cfg.height, impl_->cfg.pixel_format,
-                                     planes, static_cast<std::size_t>(n_planes), *handle_opt)) {
+                                     planes.data(), static_cast<std::size_t>(n_planes),
+                                     *handle_opt)) {
         pool.release(*handle_opt);
         return SessionPullStatus::kError;
       }
@@ -225,13 +247,14 @@ SessionPullStatus GStreamerCameraSession::pull_frame(core::FrameBufferPool& pool
 
     if (impl_->bus) {
       while (true) {
-        detail::GstMessagePtr msg(gst_bus_pop_filtered(
-            impl_->bus.get(),
-            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS)));
+        detail::GstMessagePtr msg(gst_bus_pop(impl_->bus.get()));
         if (!msg) {
           break;
         }
-        return SessionPullStatus::kError;
+        const GstMessageType type = GST_MESSAGE_TYPE(msg.get());
+        if (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_EOS) {
+          return SessionPullStatus::kError;
+        }
       }
     }
 

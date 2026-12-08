@@ -169,3 +169,12 @@ Task: "T026 [P] [US2] Add Pi 5 camera config in configs/camera_pi5_720p30.json"
 - `[US1]` / `[US2]` labels map tasks to the prioritized user stories in `spec.md`.
 - `src/io/synthetic_source.cpp` and `include/edgealpr/io/synthetic_source.hpp` remain untouched; `src/vision/` and `src/backends/` remain unchanged.
 - All constrained fields (`CaptureConfig.*`, `BackoffConfig.*`, `CaptureSourceStats.*`, `PipelineMetrics.*`) cite `data-model.md` as their canonical definition.
+
+---
+
+## Phase 6: Convergence
+
+- [X] T031 CRITICAL: Fix all 9 `clang-tidy` errors (`modernize-avoid-c-arrays` in `src/capture/frame_copy.cpp`, `src/capture/gst_file_source.cpp`, and `src/capture/gst_camera_session.cpp`; `clang-analyzer-optin.core.EnumCastOutOfRange` for GStreamer flag bitmasks in `src/capture/gst_file_source.cpp` and `src/capture/gst_camera_session.cpp`; `bugprone-empty-catch` in `src/capture/retrying_frame_source.cpp` and `src/core/pipeline.cpp`) so `clang-tidy -p build/debug-ort-gst` passes cleanly per Constitution VIII (contradicts)
+- [X] T032 Defer `GStreamerFileSource::open()` and `GST_STATE_PLAYING` transition from `src/capture/source_factory.cpp` to Thread 1 (`Pipeline::run_capture` first `produce()`), validating required GStreamer element factories (`filesrc`, `decodebin`, `videoconvert`, `videoscale`, `capsfilter`, `appsink`) at startup without constructing or starting the pipeline on the main thread per FR-015 / plan: T1 single-owner GStreamer lifecycle (contradicts)
+- [X] T033 Make `GStreamerCameraSession::open()` state-change wait interruptible in `50 ms` slices checking `stop_requested` and `stop_notified`, fail and tear down to `GST_STATE_NULL` on startup timeout or stop request, and check `stop_notified_` alongside `stop_requested` after open/pull failures in `src/capture/retrying_frame_source.cpp` per FR-011 (partial)
+- [X] T034 Extend `tests/integration/test_gst_file_source.cpp` to assert full non-looping EOF drain (`frames_processed == 15`, `dropped_shutdown == 0`), verify emitted JSONL plate detections in the ONNX Runtime file test, add a `max_speed` downstream saturation and mid-playback `Pipeline::stop()` test, and verify GStreamer scaling/format conversion into a different resolution and pixel format per US1/AC1 (partial)

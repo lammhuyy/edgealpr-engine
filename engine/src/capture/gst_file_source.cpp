@@ -1,5 +1,6 @@
 #include "edgealpr/capture/gst_file_source.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -68,8 +69,8 @@ struct GStreamerFileSource::Impl {
     if (!pipeline) {
       return false;
     }
-    const auto seek_flags =
-        static_cast<GstSeekFlags>(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT);
+    const auto seek_flags = static_cast<GstSeekFlags>(  // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+        GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT);
     if (gst_element_seek_simple(pipeline.get(), GST_FORMAT_TIME, seek_flags, 0)) {
       return true;
     }
@@ -86,6 +87,23 @@ GStreamerFileSource::GStreamerFileSource(io::CaptureConfig config)
 
 GStreamerFileSource::~GStreamerFileSource() {
   close();
+}
+
+bool GStreamerFileSource::validate_runtime_support(std::string* error_out) {
+  detail::ensure_gstreamer_initialized();
+  constexpr std::array<const char*, 6> kRequiredFactories = {
+      "filesrc", "decodebin", "videoconvert", "videoscale", "capsfilter", "appsink",
+  };
+  for (const char* name : kRequiredFactories) {
+    detail::GstElementFactoryPtr factory(gst_element_factory_find(name));
+    if (!factory) {
+      if (error_out != nullptr) {
+        *error_out = std::string("Missing required GStreamer element factory: ") + name;
+      }
+      return false;
+    }
+  }
+  return true;
 }
 
 bool GStreamerFileSource::open(std::string* error_out) {
@@ -226,7 +244,7 @@ core::FrameProduceStatus GStreamerFileSource::produce(core::FrameBufferPool& poo
         return core::FrameProduceStatus::kEndOfStream;
       }
 
-      RawPlaneView planes[3]{};
+      std::array<RawPlaneView, 3> planes{};
       for (guint p = 0; p < n_planes; ++p) {
         const gint stride = GST_VIDEO_FRAME_PLANE_STRIDE(&gf, p);
         const gint comp_h = GST_VIDEO_FRAME_COMP_HEIGHT(&gf, p);
@@ -249,7 +267,8 @@ core::FrameProduceStatus GStreamerFileSource::produce(core::FrameBufferPool& poo
       }
 
       if (!copy_video_planes_to_pool(impl_->cfg.width, impl_->cfg.height, impl_->cfg.pixel_format,
-                                     planes, static_cast<std::size_t>(n_planes), *handle_opt)) {
+                                     planes.data(), static_cast<std::size_t>(n_planes),
+                                     *handle_opt)) {
         pool.release(*handle_opt);
         impl_->errors.fetch_add(1, std::memory_order_relaxed);
         close();
@@ -268,18 +287,17 @@ core::FrameProduceStatus GStreamerFileSource::produce(core::FrameBufferPool& poo
     bool saw_eos = gst_app_sink_is_eos(GST_APP_SINK(impl_->appsink)) == TRUE;
     if (impl_->bus) {
       while (true) {
-        detail::GstMessagePtr msg(gst_bus_pop_filtered(
-            impl_->bus.get(),
-            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS)));
+        detail::GstMessagePtr msg(gst_bus_pop(impl_->bus.get()));
         if (!msg) {
           break;
         }
-        if (GST_MESSAGE_TYPE(msg.get()) == GST_MESSAGE_ERROR) {
+        const GstMessageType type = GST_MESSAGE_TYPE(msg.get());
+        if (type == GST_MESSAGE_ERROR) {
           impl_->errors.fetch_add(1, std::memory_order_relaxed);
           close();
           return core::FrameProduceStatus::kEndOfStream;
         }
-        if (GST_MESSAGE_TYPE(msg.get()) == GST_MESSAGE_EOS) {
+        if (type == GST_MESSAGE_EOS) {
           saw_eos = true;
         }
       }

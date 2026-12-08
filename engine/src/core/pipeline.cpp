@@ -217,7 +217,7 @@ void Pipeline::run_capture(std::promise<int>* pin_promise) {
   if (capture_eos_.load(std::memory_order_acquire) && options_.on_capture_eos) {
     try {
       options_.on_capture_eos();
-    } catch (...) {
+    } catch (...) {  // NOLINT(bugprone-empty-catch)
       // Never throw out of capture thread.
     }
   }

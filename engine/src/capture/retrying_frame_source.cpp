@@ -44,6 +44,11 @@ void RetryingFrameSource::close_active_session() noexcept {
   }
 }
 
+bool RetryingFrameSource::is_stop_notified() noexcept {
+  std::scoped_lock<std::mutex> lock(wait_mu_);
+  return stop_notified_;
+}
+
 std::uint32_t RetryingFrameSource::next_delay_ms(std::uint32_t current) const noexcept {
   const double scaled = static_cast<double>(current) * backoff_.multiplier;
   if (!std::isfinite(scaled) || scaled >= static_cast<double>(backoff_.max_ms)) {
@@ -65,7 +70,7 @@ void RetryingFrameSource::record_failure_and_sleep(
   if (on_backoff_sleep_) {
     try {
       on_backoff_sleep_(delay);
-    } catch (...) {
+    } catch (...) {  // NOLINT(bugprone-empty-catch)
       // Never throw out of capture source.
     }
   }
@@ -85,14 +90,7 @@ void RetryingFrameSource::record_failure_and_sleep(
 core::FrameProduceStatus RetryingFrameSource::produce(core::FrameBufferPool& pool,
                                                       const std::atomic<bool>& stop_requested,
                                                       pipeline::Frame& out_frame) noexcept {
-  while (!stop_requested.load(std::memory_order_acquire)) {
-    {
-      std::scoped_lock<std::mutex> lock(wait_mu_);
-      if (stop_notified_) {
-        return core::FrameProduceStatus::kStopped;
-      }
-    }
-
+  while (!stop_requested.load(std::memory_order_acquire) && !is_stop_notified()) {
     if (!session_) {
       try {
         session_ = factory_();
@@ -101,6 +99,9 @@ core::FrameProduceStatus RetryingFrameSource::produce(core::FrameBufferPool& poo
       }
 
       if (!session_) {
+        if (stop_requested.load(std::memory_order_acquire) || is_stop_notified()) {
+          return core::FrameProduceStatus::kStopped;
+        }
         record_failure_and_sleep(stop_requested);
         continue;
       }
@@ -112,7 +113,7 @@ core::FrameProduceStatus RetryingFrameSource::produce(core::FrameBufferPool& poo
 
       if (!session_->open(stop_requested)) {
         close_active_session();
-        if (stop_requested.load(std::memory_order_acquire)) {
+        if (stop_requested.load(std::memory_order_acquire) || is_stop_notified()) {
           return core::FrameProduceStatus::kStopped;
         }
         record_failure_and_sleep(stop_requested);
@@ -136,7 +137,7 @@ core::FrameProduceStatus RetryingFrameSource::produce(core::FrameBufferPool& poo
       case SessionPullStatus::kEndOfStream:
       case SessionPullStatus::kError:
         close_active_session();
-        if (stop_requested.load(std::memory_order_acquire)) {
+        if (stop_requested.load(std::memory_order_acquire) || is_stop_notified()) {
           return core::FrameProduceStatus::kStopped;
         }
         record_failure_and_sleep(stop_requested);

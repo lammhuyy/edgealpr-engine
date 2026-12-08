@@ -44,6 +44,7 @@ class RetryingFrameSource final : public core::IFrameSource {
 
  private:
   void close_active_session() noexcept;
+  [[nodiscard]] bool is_stop_notified() noexcept;
   void record_failure_and_sleep(const std::atomic<bool>& stop_requested) noexcept;
   [[nodiscard]] std::uint32_t next_delay_ms(std::uint32_t current) const noexcept;
 

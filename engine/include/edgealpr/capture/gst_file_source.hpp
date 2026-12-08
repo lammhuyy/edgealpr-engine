@@ -21,8 +21,12 @@ class GStreamerFileSource final : public core::IFrameSource {
   GStreamerFileSource(GStreamerFileSource&&) = delete;
   GStreamerFileSource& operator=(GStreamerFileSource&&) = delete;
 
-  /// Builds and starts the GStreamer file decoding pipeline. Safe to call at startup
-  /// for fail-loud validation before spawning worker threads.
+  /// Verifies that all required GStreamer element factories exist without constructing
+  /// or starting a pipeline. Safe to call on the main thread at startup.
+  [[nodiscard]] static bool validate_runtime_support(std::string* error_out = nullptr);
+
+  /// Builds and starts the GStreamer file decoding pipeline on Thread 1 (called lazily
+  /// on the first produce() call, or directly in unit/integration tests).
   [[nodiscard]] bool open(std::string* error_out = nullptr);
 
   core::FrameProduceStatus produce(core::FrameBufferPool& pool,

@@ -27,12 +27,11 @@ SourceCreateResult create_frame_source(const io::RuntimeConfig& config) {
     }
     case io::CaptureSourceType::kFile: {
 #ifdef EDGEALPR_HAS_GSTREAMER
-      auto src = std::make_unique<GStreamerFileSource>(cap);
       std::string err;
-      if (!src->open(&err)) {
+      if (!GStreamerFileSource::validate_runtime_support(&err)) {
         return SourceCreateResult{false, nullptr, err};
       }
-      return SourceCreateResult{true, std::move(src), {}};
+      return SourceCreateResult{true, std::make_unique<GStreamerFileSource>(cap), {}};
 #else
       return SourceCreateResult{
           false,

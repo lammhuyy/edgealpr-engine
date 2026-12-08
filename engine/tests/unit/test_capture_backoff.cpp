@@ -253,6 +253,59 @@ TEST(CaptureBackoffTest, NotifyStopInterruptsLongBackoffSleepImmediately) {
   EXPECT_EQ(src.capture_stats().retries, 1u);
 }
 
+TEST(CaptureBackoffTest, NotifyStopDuringOpenOrPullFailureSkipsBackoffSleepAndCountsZeroRetries) {
+  auto state = std::make_shared<ScriptState>();
+  state->steps = {ScriptStep::kFailOpen};
+
+  io::BackoffConfig backoff{};
+  backoff.initial_ms = 5000;
+  backoff.max_ms = 5000;
+  backoff.multiplier = 2.0;
+
+  std::unique_ptr<RetryingFrameSource> src_holder;
+  src_holder = std::make_unique<RetryingFrameSource>(
+      backoff,
+      [&]() {
+        src_holder->notify_stop();
+        return std::make_unique<FakeCaptureSession>(state);
+      });
+
+  core::FrameBufferPool pool(4, 64, 48, pipeline::PixelFormat::kBGR8);
+  std::atomic<bool> stop{false};
+  pipeline::Frame frame{};
+
+  EXPECT_EQ(src_holder->produce(pool, stop, frame), core::FrameProduceStatus::kStopped);
+  EXPECT_EQ(src_holder->capture_stats().errors, 0u);
+  EXPECT_EQ(src_holder->capture_stats().retries, 0u);
+
+  // Also verify notify_stop() signaled during a pull failure skips sleep/retry.
+  auto pull_err_state = std::make_shared<ScriptState>();
+  pull_err_state->steps = {ScriptStep::kPullError};
+  std::unique_ptr<RetryingFrameSource> pull_src;
+  class NotifyOnPullErrorSession final : public ICaptureSession {
+   public:
+    explicit NotifyOnPullErrorSession(RetryingFrameSource* owner) : owner_(owner) {}
+    bool open(const std::atomic<bool>&) noexcept override { return true; }
+    SessionPullStatus pull_frame(core::FrameBufferPool&,
+                                 const std::atomic<bool>&,
+                                 std::uint64_t,
+                                 pipeline::Frame&) noexcept override {
+      owner_->notify_stop();
+      return SessionPullStatus::kError;
+    }
+    void notify_stop() noexcept override {}
+    void close() noexcept override {}
+
+   private:
+    RetryingFrameSource* owner_;
+  };
+  pull_src = std::make_unique<RetryingFrameSource>(
+      backoff, [&]() { return std::make_unique<NotifyOnPullErrorSession>(pull_src.get()); });
+  EXPECT_EQ(pull_src->produce(pool, stop, frame), core::FrameProduceStatus::kStopped);
+  EXPECT_EQ(pull_src->capture_stats().errors, 0u);
+  EXPECT_EQ(pull_src->capture_stats().retries, 0u);
+}
+
 TEST(CaptureBackoffTest, PipelineAccountsExactFramesAcrossInjectedDisconnectsAndShutdownDuringBackoff) {
   auto state = std::make_shared<ScriptState>();
   state->steps = {

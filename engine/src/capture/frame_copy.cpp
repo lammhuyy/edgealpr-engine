@@ -1,5 +1,6 @@
 #include "edgealpr/capture/frame_copy.hpp"
 
+#include <array>
 #include <cstring>
 
 #include "edgealpr/core/frame_buffer_pool.hpp"
@@ -16,7 +17,7 @@ struct ExpectedPlaneLayout {
 std::size_t expected_planes(std::uint32_t width,
                             std::uint32_t height,
                             pipeline::PixelFormat fmt,
-                            ExpectedPlaneLayout (&out)[3]) noexcept {
+                            std::array<ExpectedPlaneLayout, 3>& out) noexcept {
   switch (fmt) {
     case pipeline::PixelFormat::kRGB8:
     case pipeline::PixelFormat::kBGR8:
@@ -59,7 +60,7 @@ bool copy_video_planes_to_pool(std::uint32_t width,
     return false;
   }
 
-  ExpectedPlaneLayout layout[3]{};
+  std::array<ExpectedPlaneLayout, 3> layout{};
   const std::size_t expected_count = expected_planes(width, height, fmt, layout);
   if (expected_count == 0u || plane_count != expected_count) {
     return false;
