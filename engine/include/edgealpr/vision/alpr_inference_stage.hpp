@@ -107,7 +107,6 @@ class AlprInferenceStage final : public core::IFrameProcessor {
   std::vector<std::uint8_t> ocr_input_buf_{};
   std::vector<pipeline::DetectionBox> det_boxes_scratch_{};
   tracker::TrackerUpdateResult tracker_update_scratch_{};
-  std::vector<tracker::Track> flush_tracks_scratch_{};
   std::vector<core::FinalizedTrackRecord> discard_finalized_scratch_{};
 };
 

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <future>
 #include <string>
 #include <thread>
@@ -55,6 +56,7 @@ class AsyncLogWriter final : public core::IResultSink {
   void flush() noexcept override;
 
   [[nodiscard]] core::LogWriterStats log_writer_stats() const noexcept override;
+  [[nodiscard]] int pinned_core() const noexcept;
 
   void set_inject_write_error(bool inject) noexcept;
   void set_simulated_delay(std::chrono::microseconds delay) noexcept;
@@ -67,6 +69,8 @@ class AsyncLogWriter final : public core::IResultSink {
   RotatingFile file_;
   std::atomic<bool> started_{false};
   std::atomic<bool> stopped_{false};
+  std::atomic<int> pinned_core_{-1};
+  std::atomic<std::uint64_t> serialization_errors_{0};
   std::thread writer_thread_{};
 };
 

@@ -19,7 +19,7 @@ std::size_t clamp_utf8_plate(const char* text,
   std::size_t i = 0u;
   std::size_t codepoints = 0u;
   while (i < limit && codepoints < max_codepoints) {
-    const unsigned char lead = static_cast<unsigned char>(text[i]);
+    const auto lead = static_cast<unsigned char>(text[i]);
     std::size_t seq_len = 1u;
     if ((lead & 0x80u) == 0u) {
       seq_len = 1u;

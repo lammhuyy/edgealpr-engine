@@ -415,6 +415,7 @@ TEST(ConfigLoaderTest, ParsesOcrTrackerAndLogWriterPinningWithBackwardCompatible
 
     const auto opts = to_pipeline_options(res.config);
     EXPECT_EQ(opts.log_writer_core, 2);
+    EXPECT_EQ(opts.max_finalized_per_frame, 64u);
   }
 
   // 2. Explicit 0.3.0 config overrides ocr, tracker, and log_writer pinning.
@@ -455,6 +456,18 @@ TEST(ConfigLoaderTest, ParsesOcrTrackerAndLogWriterPinningWithBackwardCompatible
 
     const auto opts = to_pipeline_options(res.config);
     EXPECT_EQ(opts.log_writer_core, 3);
+    EXPECT_EQ(opts.max_finalized_per_frame, 64u);
+  }
+
+  // 3. max_tracks > 64 sizes PipelineOptions::max_finalized_per_frame accordingly.
+  {
+    std::string cfg_large = make_valid_json();
+    const auto end_pos = cfg_large.rfind('}');
+    cfg_large.insert(end_pos, R"(, "tracker": {"max_tracks": 128})");
+    const auto res = load_runtime_config_from_string(cfg_large);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.tracker.max_tracks, 128u);
+    EXPECT_EQ(to_pipeline_options(res.config).max_finalized_per_frame, 128u);
   }
 }
 

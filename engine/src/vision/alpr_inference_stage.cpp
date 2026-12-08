@@ -103,8 +103,6 @@ bool AlprInferenceStage::initialize(const model_package::PackageModelEntry& det_
                         0u);
   det_boxes_scratch_.resize(core::ResultPool::kDefaultMaxDetectionsPerFrame);
   tracker_.reserve_update_result(tracker_update_scratch_);
-  flush_tracks_scratch_.clear();
-  flush_tracks_scratch_.reserve(cfg.tracker.max_tracks);
   discard_finalized_scratch_.clear();
   discard_finalized_scratch_.reserve(cfg.tracker.max_tracks);
 
@@ -355,10 +353,14 @@ void AlprInferenceStage::flush_finalized(
   if (!initialized_ || !cfg_.ocr_gating_enabled) {
     return;
   }
-  tracker_.flush_active(flush_tracks_scratch_);
-  for (auto& track : flush_tracks_scratch_) {
+  const std::size_t max_slots = tracker_.config().max_tracks;
+  for (std::size_t slot = 0u; slot < max_slots; ++slot) {
+    tracker::Track* track = tracker_.mutable_track_at(slot);
+    if (track == nullptr || !track->confirmed) {
+      continue;
+    }
     core::FinalizedTrackRecord rec{};
-    if (ocr_gate_.finalize_on_shutdown(track, rec) &&
+    if (ocr_gate_.finalize_on_shutdown(*track, rec) &&
         finalized_out.size() < finalized_out.capacity()) {
       finalized_out.push_back(rec);
     }

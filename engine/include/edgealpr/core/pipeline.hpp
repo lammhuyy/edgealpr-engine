@@ -147,6 +147,7 @@ struct PipelineOptions {
   std::size_t buffer_pool_size = 16;
   std::size_t q1_capacity = 4;
   std::size_t q2_capacity = 4;
+  std::size_t max_finalized_per_frame = ResultPool::kDefaultMaxFinalizedPerFrame;
   bool pin_threads = false;
   int capture_core = 0;
   int inference_core = 1;

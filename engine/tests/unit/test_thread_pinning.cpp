@@ -116,12 +116,17 @@ TEST(ThreadPinningTest, ValidatesAllowedAndDisallowedCores) {
   std::string err;
   EXPECT_TRUE(is_cpu_core_allowed(allowed.front(), &err));
   EXPECT_TRUE(validate_pipeline_cpu_cores(allowed.front(), allowed.front(), allowed.front(), &err));
+  EXPECT_TRUE(validate_pipeline_cpu_cores(
+      allowed.front(), allowed.front(), allowed.front(), allowed.back(), &err));
 
   EXPECT_FALSE(is_cpu_core_allowed(-1, &err));
   EXPECT_FALSE(err.empty());
   EXPECT_FALSE(is_cpu_core_allowed(99999, &err));
   EXPECT_FALSE(err.empty());
   EXPECT_FALSE(validate_pipeline_cpu_cores(allowed.front(), 99999, allowed.front(), &err));
+  EXPECT_FALSE(validate_pipeline_cpu_cores(
+      allowed.front(), allowed.front(), allowed.front(), 99999, &err));
+  EXPECT_FALSE(err.empty());
 }
 
 TEST(ThreadPinningTest, PinsWorkerThreadToConfiguredCore) {
@@ -148,6 +153,7 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
   const int c1 = allowed[0];
   const int c2 = allowed[1 % allowed.size()];
   const int c3 = allowed[2 % allowed.size()];
+  const int c4 = allowed[3 % allowed.size()];
 
   // Reject disallowed core before spawning threads.
   {
@@ -172,7 +178,31 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
         PinningError);
   }
 
-  // Verify T1, T2, and T3 run on their pinned cores.
+  // Reject disallowed log_writer_core before spawning threads.
+  {
+    PipelineOptions bad_lw_opts{};
+    bad_lw_opts.width = 32;
+    bad_lw_opts.height = 32;
+    bad_lw_opts.fps = 30.0;
+    bad_lw_opts.pin_threads = true;
+    bad_lw_opts.capture_core = c1;
+    bad_lw_opts.inference_core = c2;
+    bad_lw_opts.output_core = c3;
+    bad_lw_opts.log_writer_core = 99999;
+
+    std::atomic<int> dummy_core{-1};
+    std::atomic<bool> dummy_rec{false};
+    auto backend = std::make_unique<StubZeroDetBackend>();
+
+    EXPECT_THROW(
+        Pipeline(bad_lw_opts,
+                 std::make_unique<AffinityCapturingSource>(dummy_core, dummy_rec),
+                 std::move(backend),
+                 std::make_unique<AffinityCapturingSink>(dummy_core, dummy_rec)),
+        PinningError);
+  }
+
+  // Verify T1, T2, and T3 run on their pinned cores (with 4-core log_writer_core configured).
   PipelineOptions opts{};
   opts.width = 32;
   opts.height = 32;
@@ -181,6 +211,7 @@ TEST(ThreadPinningTest, PipelinePinsWorkerThreadsAndFailsLoudOnDisallowedCore) {
   opts.capture_core = c1;
   opts.inference_core = c2;
   opts.output_core = c3;
+  opts.log_writer_core = c4;
 
   std::atomic<int> t1_core{-1};
   std::atomic<bool> t1_rec{false};

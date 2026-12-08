@@ -29,6 +29,9 @@ void validate_options(const PipelineOptions& opts,
   if (opts.q1_capacity == 0 || opts.q2_capacity == 0) {
     throw std::invalid_argument("Pipeline queue capacities must be >= 1");
   }
+  if (opts.max_finalized_per_frame == 0) {
+    throw std::invalid_argument("Pipeline max_finalized_per_frame must be >= 1");
+  }
   const std::size_t min_pool_size = opts.q1_capacity + opts.q2_capacity + 3u;
   if (opts.buffer_pool_size < min_pool_size) {
     throw std::invalid_argument("Pipeline buffer_pool_size must be >= q1_capacity + q2_capacity + 3");
@@ -80,7 +83,9 @@ Pipeline::Pipeline(PipelineOptions options,
                   options_.width,
                   options_.height,
                   options_.pixel_format),
-      result_pool_(options_.buffer_pool_size, ResultPool::kDefaultMaxDetectionsPerFrame),
+      result_pool_(options_.buffer_pool_size,
+                   ResultPool::kDefaultMaxDetectionsPerFrame,
+                   options_.max_finalized_per_frame),
       q1_(options_.q1_capacity),
       q2_(options_.q2_capacity) {}
 
@@ -97,7 +102,9 @@ Pipeline::Pipeline(PipelineOptions options,
                   options_.width,
                   options_.height,
                   options_.pixel_format),
-      result_pool_(options_.buffer_pool_size, ResultPool::kDefaultMaxDetectionsPerFrame),
+      result_pool_(options_.buffer_pool_size,
+                   ResultPool::kDefaultMaxDetectionsPerFrame,
+                   options_.max_finalized_per_frame),
       q1_(options_.q1_capacity),
       q2_(options_.q2_capacity) {
   if (processor_ != nullptr) {

@@ -1,5 +1,6 @@
 #include "edgealpr/io/config.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
@@ -814,6 +815,8 @@ core::PipelineOptions to_pipeline_options(const RuntimeConfig& config) {
   opts.buffer_pool_size = config.capture.buffer_pool_size;
   opts.q1_capacity = config.q1_capacity;
   opts.q2_capacity = config.q2_capacity;
+  opts.max_finalized_per_frame = std::max<std::size_t>(
+      core::ResultPool::kDefaultMaxFinalizedPerFrame, config.tracker.max_tracks);
   opts.pin_threads = true;
   opts.capture_core = config.thread_cpu_pinning.capture_core;
   opts.inference_core = config.thread_cpu_pinning.inference_core;

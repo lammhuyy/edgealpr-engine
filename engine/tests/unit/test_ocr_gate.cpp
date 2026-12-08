@@ -374,6 +374,10 @@ TEST(OcrGateTest, StageGatingOffMatchesPreChangePerFrameOcrAndShutdownFlushesPen
     ASSERT_EQ(flushed.size(), 1u);
     EXPECT_EQ(std::string(flushed[0].plate_text.data(), flushed[0].plate_text_len), "ABC1");
     EXPECT_EQ(stage.stage_stats().ocr_calls, 2u);
+
+    // Repeated flush_finalized() must be idempotent and never re-emit the same track.
+    stage.flush_finalized(flushed);
+    EXPECT_TRUE(flushed.empty());
     EXPECT_TRUE(frame_pool.release(frame.buffer));
   }
 }

@@ -1,6 +1,7 @@
 #include "edgealpr/io/log_writer/rotating_file.hpp"
 
 #include <fcntl.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -68,8 +69,15 @@ bool RotatingFile::open_active_file(bool truncate_existing) noexcept {
   if (opened < 0) {
     return false;
   }
+  std::uint64_t initial_size = 0u;
+  if (!truncate_existing) {
+    const off_t end_pos = ::lseek(opened, 0, SEEK_END);
+    if (end_pos > 0) {
+      initial_size = static_cast<std::uint64_t>(end_pos);
+    }
+  }
   fd_ = opened;
-  bytes_written_ = 0u;
+  bytes_written_ = initial_size;
   return true;
 }
 
@@ -136,6 +144,11 @@ bool RotatingFile::write_line(const std::string& line) noexcept {
   }
 
   if (!write_all_fd(fd_, line.data(), line.size())) {
+    if (!is_stdout_ && fd_ >= 0) {
+      if (::ftruncate(fd_, static_cast<off_t>(bytes_written_)) == 0) {
+        (void)::lseek(fd_, static_cast<off_t>(bytes_written_), SEEK_SET);
+      }
+    }
     write_errors_.fetch_add(1u, std::memory_order_relaxed);
     return false;
   }

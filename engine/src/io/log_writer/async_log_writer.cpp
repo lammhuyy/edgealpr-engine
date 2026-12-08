@@ -35,7 +35,7 @@ std::size_t clamp_utf8_plate(const char* text,
   std::size_t i = 0u;
   std::size_t codepoints = 0u;
   while (i < limit && codepoints < max_codepoints) {
-    const unsigned char lead = static_cast<unsigned char>(text[i]);
+    const auto lead = static_cast<unsigned char>(text[i]);
     std::size_t seq_len = 1u;
     if ((lead & 0x80u) == 0u) {
       seq_len = 1u;
@@ -59,7 +59,7 @@ std::size_t clamp_utf8_plate(const char* text,
 
 void format_utc_from_epoch_us(std::int64_t epoch_us, char* out, std::size_t cap) noexcept {
   const std::int64_t clamped_us = epoch_us < 0 ? 0 : epoch_us;
-  const std::time_t secs = static_cast<std::time_t>(clamped_us / 1000000LL);
+  const auto secs = static_cast<std::time_t>(clamped_us / 1000000LL);
   const long sub_us = static_cast<long>(clamped_us % 1000000LL);
   std::tm utc_tm{};
   gmtime_r(&secs, &utc_tm);
@@ -206,16 +206,21 @@ bool AsyncLogWriter::write_finalized_records(
 }
 
 void AsyncLogWriter::flush() noexcept {
-  // Draining happens cleanly in stop() when Q_log is closed and T3_helper joins.
+  stop();
 }
 
 core::LogWriterStats AsyncLogWriter::log_writer_stats() const noexcept {
   core::LogWriterStats stats{};
   stats.queue = queue_.snapshot();
   stats.records_written = file_.lines_written();
-  stats.write_errors = file_.write_errors();
+  stats.write_errors =
+      file_.write_errors() + serialization_errors_.load(std::memory_order_acquire);
   stats.rotations = file_.rotations();
   return stats;
+}
+
+int AsyncLogWriter::pinned_core() const noexcept {
+  return pinned_core_.load(std::memory_order_acquire);
 }
 
 void AsyncLogWriter::set_inject_write_error(bool inject) noexcept {
@@ -230,6 +235,10 @@ void AsyncLogWriter::run_writer(std::promise<int>* pin_promise) {
   int pin_rc = 0;
   if (cfg_.pin_thread) {
     pin_rc = core::pin_current_thread_to_core(cfg_.log_writer_core);
+    if (pin_rc == 0) {
+      const auto cores = core::get_current_thread_affinity_cores();
+      pinned_core_.store(cores.size() == 1u ? cores[0] : -1, std::memory_order_release);
+    }
   }
   if (pin_promise != nullptr) {
     pin_promise->set_value(pin_rc);
@@ -239,6 +248,9 @@ void AsyncLogWriter::run_writer(std::promise<int>* pin_promise) {
   }
 
   std::array<char, 64> utc_buf{};
+  auto finite_or_zero = [](float v) noexcept -> double {
+    return std::isfinite(v) ? static_cast<double>(v) : 0.0;
+  };
   while (true) {
     auto rec_opt = queue_.pop_wait();
     if (!rec_opt.has_value()) {
@@ -257,18 +269,18 @@ void AsyncLogWriter::run_writer(std::promise<int>* pin_promise) {
           {"plate_text", std::string(rec.plate_text.data(), rec.plate_text_len)},
           {"confidence", clamped_conf},
           {"bbox",
-           {{"x1", static_cast<double>(rec.bbox.x1)},
-            {"y1", static_cast<double>(rec.bbox.y1)},
-            {"x2", static_cast<double>(rec.bbox.x2)},
-            {"y2", static_cast<double>(rec.bbox.y2)}}},
+           {{"x1", finite_or_zero(rec.bbox.x1)},
+            {"y1", finite_or_zero(rec.bbox.y1)},
+            {"x2", finite_or_zero(rec.bbox.x2)},
+            {"y2", finite_or_zero(rec.bbox.y2)}}},
           {"model_package_version", cfg_.model_package_version},
           {"backend_name", cfg_.backend_name},
       };
       std::string line = obj.dump();
       line.push_back('\n');
       (void)file_.write_line(line);
-    } catch (...) {  // NOLINT(bugprone-empty-catch)
-      // Never throw out of T3_helper.
+    } catch (...) {
+      serialization_errors_.fetch_add(1u, std::memory_order_relaxed);
     }
   }
 }

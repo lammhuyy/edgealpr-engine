@@ -184,3 +184,15 @@ Task: "T023 [US3] Throttled-sink integration test in tests/integration/test_pipe
 2. **Increment 2 (US2)**: `OcrGate` + refactored `AlprInferenceStage::process` (`detect -> track -> gate -> OCR`) with `ocr.gating: "on" | "off"` verified against pre-change baseline parity.
 3. **Increment 3 (US3)**: T3-owned `AsyncLogWriter` (`T3_helper` + bounded drop-newest `LogRecordQueue` + `nlohmann/json` + `RotatingFile`) + `--benchmark-out` CLI integration verified under throttled-sink saturation, TSan, and Draft 2020-12 JSON Schema checks.
 4. **Final Polish**: Benchmark harness (`scripts/benchmark_alpr.py`), ONNX/GStreamer gated integration tests, and full `./scripts/test.sh` + `aarch64` cross-compile sign-off.
+
+
+---
+
+## Phase 7: Convergence
+
+- [X] T027 CRITICAL: Fix clang-tidy modernize-use-auto warnings-as-errors in src/vision/ocr_gate/ocr_gate.cpp (line 22) and src/io/log_writer/async_log_writer.cpp (lines 38, 62) and verify clang-tidy passes with zero errors across all feature sources per Constitution VIII (contradicts)
+- [X] T028 Verify T3_helper OS CPU affinity mask after pinning in tests/unit/test_async_log_writer.cpp and add 4-core validate_pipeline_cpu_cores and PipelineOptions::log_writer_core pinning tests in tests/unit/test_thread_pinning.cpp per FR-016 (partial)
+- [X] T029 Make AlprInferenceStage::flush_finalized() idempotent by updating track.emitted in tracker_ slots directly in src/vision/alpr_inference_stage.cpp and add a repeated-flush regression check in tests/unit/test_ocr_gate.cpp per FR-012 (partial)
+- [X] T030 Size ResultPool max_finalized_per_frame from tracker.max_tracks via PipelineOptions in include/edgealpr/core/pipeline.hpp, src/core/pipeline.cpp, and src/io/config.cpp so configured max_tracks > 64 never silently drops finalized records on expiry or shutdown flush per FR-005 (partial)
+- [X] T031 Implement draining in AsyncLogWriter::flush(), sanitize non-finite bbox coordinates before JSON serialization, and count nlohmann::json serialization exceptions in LogWriterStats::write_errors in src/io/log_writer/async_log_writer.cpp with unit tests in tests/unit/test_async_log_writer.cpp per FR-014 (partial)
+- [X] T032 Initialize bytes_written_ from actual file size when RotatingFile::open_active_file() opens in append mode and truncate partial writes back to bytes_written_ on write_all_fd() failure in src/io/log_writer/rotating_file.cpp per FR-016 (partial)

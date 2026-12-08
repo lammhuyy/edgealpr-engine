@@ -2,10 +2,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <string>
 #include <thread>
@@ -103,6 +105,7 @@ TEST(AsyncLogWriterTest, EnqueuesZeroAllocOnT3FormatsViaNlohmannJsonAndValidates
 
   AsyncLogWriter writer(cfg);
   writer.start();
+  EXPECT_EQ(writer.pinned_core(), allowed.back());
 
   const auto rec1 = make_finalized(1u, "51A-12345", 0.92f);
   const auto rec2 = make_finalized(2u, "51Đ-999\"88\"", 0.88f);
@@ -269,6 +272,62 @@ TEST(AsyncLogWriterTest, RejectsDisallowedPinCoreAtStart) {
   AsyncLogWriter writer(cfg);
   EXPECT_THROW(writer.start(), core::PinningError);
   std::remove(log_path.c_str());
+}
+
+TEST(AsyncLogWriterTest, FlushDrainsQueuedRecordsSanitizesNonFiniteBboxAndCountsSerializationErrors) {
+  const std::filesystem::path tmp_dir =
+      std::filesystem::temp_directory_path() / "edgealpr_test_async_lw_flush";
+  std::filesystem::remove_all(tmp_dir);
+  std::filesystem::create_directories(tmp_dir);
+  const std::filesystem::path log_path = tmp_dir / "plates.jsonl";
+
+  AsyncLogWriterConfig cfg{};
+  cfg.file.path = log_path.string();
+  cfg.queue_capacity = 8u;
+  cfg.gated_mode = true;
+  cfg.pin_thread = false;
+  cfg.model_package_version = "0.1.0";
+  cfg.backend_name = "fake";
+
+  AsyncLogWriter writer(cfg);
+  writer.start();
+
+  core::FinalizedTrackRecord nan_bbox = make_finalized(1u, "51A-12345", 0.91f);
+  nan_bbox.bbox.x1 = std::numeric_limits<float>::quiet_NaN();
+  nan_bbox.bbox.y2 = std::numeric_limits<float>::infinity();
+  ASSERT_TRUE(writer.write_finalized_records(&nan_bbox, 1u, "0.1.0", "fake"));
+
+  // Invalid UTF-8 triggers nlohmann::json::type_error during dump() inside T3_helper.
+  core::FinalizedTrackRecord bad_utf8{};
+  bad_utf8.track_id = 2u;
+  bad_utf8.plate_text[0] = '\xC3';
+  bad_utf8.plate_text[1] = '\x28';
+  bad_utf8.plate_text_len = 2u;
+  bad_utf8.confidence = 0.85f;
+  bad_utf8.bbox = pipeline::BoundingBox{1.0f, 2.0f, 3.0f, 4.0f};
+  ASSERT_TRUE(writer.write_finalized_records(&bad_utf8, 1u, "0.1.0", "fake"));
+
+  writer.flush();
+  const auto stats = writer.log_writer_stats();
+  EXPECT_EQ(stats.records_written, 1u);
+  EXPECT_EQ(stats.write_errors, 1u);
+
+  // stop() remains idempotent after flush().
+  writer.stop();
+
+  const auto lines = read_lines_if_exists(log_path);
+  ASSERT_EQ(lines.size(), 1u);
+  const auto parsed = nlohmann::json::parse(lines[0]);
+  EXPECT_DOUBLE_EQ(parsed.at("bbox").at("x1").get<double>(), 0.0);
+  EXPECT_DOUBLE_EQ(parsed.at("bbox").at("y2").get<double>(), 0.0);
+#ifdef EDGEALPR_SOURCE_DIR
+  const auto validator = edgealpr::testing::LogRecordSchemaValidator::load_from_file(
+      edgealpr::testing::LogRecordSchemaValidator::default_schema_path(EDGEALPR_SOURCE_DIR));
+  std::string err;
+  EXPECT_TRUE(validator.validate_line(lines[0], &err)) << err;
+#endif
+
+  std::filesystem::remove_all(tmp_dir);
 }
 
 }  // namespace edgealpr::io::log_writer::testing
