@@ -25,6 +25,13 @@ class PinningError : public std::runtime_error {
                                                int output_core,
                                                std::string* error_out = nullptr);
 
+/// Pre-validates all three pipeline stage CPU cores plus the T3 log-writer helper core.
+[[nodiscard]] bool validate_pipeline_cpu_cores(int capture_core,
+                                               int inference_core,
+                                               int output_core,
+                                               int log_writer_core,
+                                               std::string* error_out = nullptr);
+
 /// Pins the calling thread to `core_id` via pthread_setaffinity_np.
 /// Returns 0 on success or a positive POSIX errno on failure.
 int pin_current_thread_to_core(int core_id) noexcept;

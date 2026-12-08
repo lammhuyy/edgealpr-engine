@@ -92,6 +92,24 @@ bool validate_pipeline_cpu_cores(int capture_core,
   return true;
 }
 
+bool validate_pipeline_cpu_cores(int capture_core,
+                                 int inference_core,
+                                 int output_core,
+                                 int log_writer_core,
+                                 std::string* error_out) {
+  if (!validate_pipeline_cpu_cores(capture_core, inference_core, output_core, error_out)) {
+    return false;
+  }
+  std::string detail;
+  if (!is_cpu_core_allowed(log_writer_core, &detail)) {
+    if (error_out != nullptr) {
+      *error_out = std::string("Invalid log_writer CPU core: ") + detail;
+    }
+    return false;
+  }
+  return true;
+}
+
 int pin_current_thread_to_core(int core_id) noexcept {
   if (core_id < 0 || core_id >= CPU_SETSIZE) {
     return EINVAL;

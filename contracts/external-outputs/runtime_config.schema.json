@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://edgealpr.local/contracts/external-outputs/0.2.0/runtime_config.schema.json",
+  "$id": "https://edgealpr.local/contracts/external-outputs/0.3.0/runtime_config.schema.json",
   "title": "EdgeALPR Engine Runtime Configuration",
   "type": "object",
   "additionalProperties": false,
@@ -151,6 +151,7 @@
         "ocr": { "type": "integer", "minimum": 0 },
         "tracker": { "type": "integer", "minimum": 0 },
         "logger": { "type": "integer", "minimum": 0 },
+        "log_writer": { "type": "integer", "minimum": 0 },
         "rtsp": { "type": "integer", "minimum": 0 }
       }
     },
@@ -163,6 +164,33 @@
         "detector_nms_iou": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "ocr_conf": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "min_confirm_frames": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ocr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gating": {
+          "type": "string",
+          "enum": ["on", "off"],
+          "default": "on"
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32,
+          "default": 3
+        }
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tracks": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 64 },
+        "min_confirm_frames": { "type": "integer", "minimum": 1, "default": 3 },
+        "max_missed_frames": { "type": "integer", "minimum": 1, "default": 15 },
+        "iou_threshold": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.3 }
       }
     },
     "model_package_path": {

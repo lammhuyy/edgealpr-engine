@@ -63,6 +63,19 @@ struct ThreadCpuPinningConfig {
   int capture_core = -1;
   int inference_core = -1;
   int output_core = -1;
+  int log_writer_core = -1;
+};
+
+struct OcrConfig {
+  bool gating_enabled = true;
+  std::uint32_t max_retries = 3;
+};
+
+struct TrackerRuntimeConfig {
+  std::uint32_t max_tracks = 64;
+  std::uint32_t min_confirm_frames = 3;
+  std::uint32_t max_missed_frames = 15;
+  double iou_threshold = 0.3;
 };
 
 struct ThresholdsConfig {
@@ -90,6 +103,8 @@ struct RuntimeConfig {
   BackendConfig backend{};
   ThreadCpuPinningConfig thread_cpu_pinning{};
   ThresholdsConfig thresholds{};
+  OcrConfig ocr{};
+  TrackerRuntimeConfig tracker{};
   std::string model_package_path{};
   LoggingConfig logging{};
   RtspConfig rtsp{};

@@ -1,0 +1,50 @@
+{
+  "contract_version": "0.3.0",
+  "capture": {
+    "source": "file",
+    "file_path": "/path/to/plates.mp4",
+    "playback_mode": "max_speed",
+    "loop": false,
+    "width": 1280,
+    "height": 720,
+    "fps": 30.0,
+    "pixel_format": "BGR8",
+    "buffer_pool_size": 80
+  },
+  "backend": {
+    "type": "onnxruntime",
+    "precision": "fp32"
+  },
+  "thread_cpu_pinning": {
+    "capture": 0,
+    "detector": 1,
+    "logger": 2,
+    "log_writer": 3
+  },
+  "thresholds": {
+    "detector_conf": 0.35,
+    "detector_nms_iou": 0.45,
+    "ocr_conf": 0.6,
+    "min_confirm_frames": 3
+  },
+  "ocr": {
+    "gating": "on",
+    "max_retries": 3
+  },
+  "tracker": {
+    "max_tracks": 64,
+    "min_confirm_frames": 3,
+    "max_missed_frames": 15,
+    "iou_threshold": 0.3
+  },
+  "model_package_path": "/tmp/edgealpr-golden-pkg",
+  "logging": {
+    "path": "/tmp/edgealpr_plates.jsonl",
+    "max_file_size_mb": 10,
+    "max_rotated_files": 3,
+    "queue_capacity": 64
+  },
+  "rtsp": {
+    "enabled": false
+  }
+}

@@ -5,6 +5,13 @@ All EdgeALPR contracts follow [Semantic Versioning](https://semver.org/):
 - `MINOR`: backward-compatible addition.
 - `PATCH`: clarification or non-functional fix.
 
+## 0.3.0 — 2026-12-08
+
+Backward-compatible minor update to `external-outputs` (`runtime_config.schema.json`):
+- Added optional `"ocr"` block (`gating`: `"on" | "off"` default `"on"`, `max_retries`: integer `[0, 32]` default `3`).
+- Added optional `"tracker"` block (`max_tracks`: integer `[1, 1024]` default `64`, `min_confirm_frames`: integer `>= 1` default `3`, `max_missed_frames`: integer `>= 1` default `15`, `iou_threshold`: number `[0.0, 1.0]` default `0.3`).
+- Added optional `"log_writer"` CPU core pinning field under `"thread_cpu_pinning"`.
+
 ## 0.2.0 — 2026-11-30
 
 Backward-compatible minor update to `external-outputs` (`runtime_config.schema.json`):

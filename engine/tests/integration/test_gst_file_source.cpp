@@ -8,9 +8,12 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "edgealpr/backends/fake_backend.hpp"
 #include "edgealpr/capture/gst_file_source.hpp"
@@ -18,6 +21,8 @@
 #include "edgealpr/core/pipeline.hpp"
 #include "edgealpr/io/config.hpp"
 #include "edgealpr/io/jsonl_writer.hpp"
+#include "edgealpr/io/log_writer/async_log_writer.hpp"
+#include "../unit/log_record_schema_validator.hpp"
 
 #ifdef EDGEALPR_HAS_ONNXRUNTIME
 #include "edgealpr/backends/onnxruntime_backend.hpp"
@@ -102,8 +107,8 @@ TEST(GstFileSourceIntegrationTest, NativeModeNonLoopingDrainsCleanlyAtEof) {
   opts.height = 120u;
   opts.fps = 15.0;
   opts.pixel_format = pipeline::PixelFormat::kBGR8;
-  opts.buffer_pool_size = 16u;
-  opts.q1_capacity = 4u;
+  opts.buffer_pool_size = 24u;
+  opts.q1_capacity = 16u;
   opts.q2_capacity = 4u;
   opts.pin_threads = false;
   opts.backend_name = "fake";
@@ -318,7 +323,8 @@ TEST(GstFileSourceIntegrationTest, FileSourceRunsThroughOnnxRuntimeInferenceStag
       << stage_err;
 
   auto src_res = capture::create_frame_source(
-      make_runtime_config(make_clip_config(io::PlaybackMode::kMaxSpeed, false)));
+      make_runtime_config(make_clip_config(io::PlaybackMode::kMaxSpeed, false, 160u, 120u,
+                                           pipeline::PixelFormat::kBGR8, 24u)));
   ASSERT_TRUE(src_res.ok) << src_res.error;
   ASSERT_NE(src_res.source, nullptr);
 
@@ -334,8 +340,8 @@ TEST(GstFileSourceIntegrationTest, FileSourceRunsThroughOnnxRuntimeInferenceStag
   opts.height = 120u;
   opts.fps = 15.0;
   opts.pixel_format = pipeline::PixelFormat::kBGR8;
-  opts.buffer_pool_size = 16u;
-  opts.q1_capacity = 4u;
+  opts.buffer_pool_size = 24u;
+  opts.q1_capacity = 16u;
   opts.q2_capacity = 4u;
   opts.pin_threads = false;
   opts.model_package_version = pkg.manifest.package_version;
@@ -361,6 +367,110 @@ TEST(GstFileSourceIntegrationTest, FileSourceRunsThroughOnnxRuntimeInferenceStag
     EXPECT_NE(line.find("\"confidence\""), std::string::npos);
     EXPECT_NE(line.find("\"bbox\""), std::string::npos);
     EXPECT_NE(line.find("\"backend_name\":\"onnxruntime\""), std::string::npos);
+  }
+}
+
+TEST(GstFileSourceIntegrationTest, GatedFileSourceDeduplicatesTracksAndProducesSchemaValidJsonl) {
+  const char* env_dir = std::getenv("EDGEALPR_GOLDEN_FIXTURE_DIR");
+  std::string pkg_dir;
+  if (env_dir != nullptr && env_dir[0] != '\0') {
+    pkg_dir = env_dir;
+  } else {
+#ifdef EDGEALPR_GOLDEN_FIXTURE_DIR
+    pkg_dir = EDGEALPR_GOLDEN_FIXTURE_DIR;
+#endif
+  }
+  if (pkg_dir.empty()) {
+    GTEST_SKIP() << "EDGEALPR_GOLDEN_FIXTURE_DIR not set";
+  }
+
+  const auto pkg_res = model_package::load_model_package(pkg_dir, true);
+  if (!pkg_res.ok() || !pkg_res.package.has_value()) {
+    GTEST_SKIP() << "Golden package unavailable: " << pkg_res.status.message;
+  }
+  const auto& pkg = *pkg_res.package;
+  const auto* det_entry = model_package::find_model_entry(
+      pkg, model_package::ModelRole::kDetector, inference::Precision::kFp32);
+  const auto* ocr_entry = model_package::find_model_entry(
+      pkg, model_package::ModelRole::kOcr, inference::Precision::kFp32);
+  ASSERT_NE(det_entry, nullptr);
+  ASSERT_NE(ocr_entry, nullptr);
+
+  backends::OnnxRuntimeBackendConfig ort_cfg{};
+  ort_cfg.intra_op_threads = 1;
+  auto det_be = std::make_unique<backends::OnnxRuntimeBackend>(ort_cfg);
+  ASSERT_TRUE(det_be->load(model_package::to_model_spec(*det_entry)).ok());
+  auto ocr_be = std::make_unique<backends::OnnxRuntimeBackend>(ort_cfg);
+  ASSERT_TRUE(ocr_be->load(model_package::to_model_spec(*ocr_entry)).ok());
+
+  auto stage = std::make_unique<vision::AlprInferenceStage>();
+  vision::AlprInferenceStageConfig stage_cfg{};
+  stage_cfg.max_src_width = 160u;
+  stage_cfg.max_src_height = 120u;
+  stage_cfg.ocr_conf_threshold = 0.6f;
+  stage_cfg.ocr_gating_enabled = true;
+  stage_cfg.ocr_max_retries = 3u;
+  stage_cfg.tracker = tracker::TrackerConfig{64, 3, 15, 0.3f};
+  std::string stage_err;
+  ASSERT_TRUE(stage->initialize(
+      *det_entry, std::move(det_be), *ocr_entry, std::move(ocr_be), stage_cfg, &stage_err))
+      << stage_err;
+
+  auto src_res = capture::create_frame_source(
+      make_runtime_config(make_clip_config(io::PlaybackMode::kNative, false)));
+  ASSERT_TRUE(src_res.ok) << src_res.error;
+  ASSERT_NE(src_res.source, nullptr);
+
+  const std::string log_path = "/tmp/edgealpr_test_gst_file_ort_gated.jsonl";
+  std::remove(log_path.c_str());
+  io::log_writer::AsyncLogWriterConfig lw_cfg{};
+  lw_cfg.file.path = log_path;
+  lw_cfg.queue_capacity = 32u;
+  lw_cfg.gated_mode = true;
+  lw_cfg.pin_thread = false;
+  lw_cfg.model_package_version = pkg.manifest.package_version;
+  lw_cfg.backend_name = "onnxruntime";
+  auto sink = std::make_unique<io::log_writer::AsyncLogWriter>(std::move(lw_cfg));
+
+  std::promise<void> eos_promise;
+  auto eos_future = eos_promise.get_future();
+
+  core::PipelineOptions opts{};
+  opts.width = 160u;
+  opts.height = 120u;
+  opts.fps = 15.0;
+  opts.pixel_format = pipeline::PixelFormat::kBGR8;
+  opts.buffer_pool_size = 24u;
+  opts.q1_capacity = 16u;
+  opts.q2_capacity = 4u;
+  opts.pin_threads = false;
+  opts.model_package_version = pkg.manifest.package_version;
+  opts.backend_name = "onnxruntime";
+  opts.on_capture_eos = [&eos_promise]() { eos_promise.set_value(); };
+
+  core::Pipeline pipeline(opts, std::move(src_res.source), std::move(stage), std::move(sink));
+  pipeline.start();
+  ASSERT_EQ(eos_future.wait_for(std::chrono::seconds(15)), std::future_status::ready);
+  pipeline.stop();
+  const auto metrics = pipeline.collect_metrics();
+  const auto lines = read_lines(log_path);
+  std::remove(log_path.c_str());
+
+  EXPECT_EQ(metrics.frames_produced, 15u);
+  EXPECT_EQ(metrics.frames_processed, 15u);
+  EXPECT_EQ(metrics.dropped_shutdown, 0u);
+  EXPECT_TRUE(metrics.accounting_ok());
+  EXPECT_EQ(metrics.pool_in_use_at_shutdown, 0u);
+
+  const auto validator = edgealpr::testing::LogRecordSchemaValidator::load_from_file(
+      edgealpr::testing::LogRecordSchemaValidator::default_schema_path(EDGEALPR_SOURCE_DIR));
+  std::set<std::uint64_t> seen_track_ids;
+  for (const auto& line : lines) {
+    std::string err;
+    EXPECT_TRUE(validator.validate_line(line, &err)) << err;
+    const auto doc = nlohmann::json::parse(line);
+    const auto tid = doc.at("track_id").get<std::uint64_t>();
+    EXPECT_TRUE(seen_track_ids.insert(tid).second) << "Duplicate track_id emitted: " << tid;
   }
 }
 #endif

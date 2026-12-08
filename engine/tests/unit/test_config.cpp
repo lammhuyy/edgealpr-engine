@@ -5,6 +5,7 @@
 #include <string>
 
 #include "edgealpr/io/config.hpp"
+#include "log_record_schema_validator.hpp"
 
 namespace edgealpr::io::testing {
 
@@ -397,5 +398,119 @@ TEST(ConfigLoaderTest, RejectsInvalidCaptureSectionsFilePathsAndBackoffBounds) {
   EXPECT_FALSE(load_runtime_config_from_string(base_capture(
       R"({"source": "camera", "backoff_multiplier": 0.5})")).ok);
 }
+
+TEST(ConfigLoaderTest, ParsesOcrTrackerAndLogWriterPinningWithBackwardCompatibleDefaults) {
+  // 1. Existing 0.1.0 config inherits defaults (gating="on", retries=3, max_tracks=64,
+  // min_confirm_frames from thresholds.min_confirm_frames=1, max_missed=15, iou=0.3, log_writer=logger).
+  {
+    const auto res = load_runtime_config_from_string(make_valid_json());
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_TRUE(res.config.ocr.gating_enabled);
+    EXPECT_EQ(res.config.ocr.max_retries, 3u);
+    EXPECT_EQ(res.config.tracker.max_tracks, 64u);
+    EXPECT_EQ(res.config.tracker.min_confirm_frames, 1u);
+    EXPECT_EQ(res.config.tracker.max_missed_frames, 15u);
+    EXPECT_DOUBLE_EQ(res.config.tracker.iou_threshold, 0.3);
+    EXPECT_EQ(res.config.thread_cpu_pinning.log_writer_core, 2);
+
+    const auto opts = to_pipeline_options(res.config);
+    EXPECT_EQ(opts.log_writer_core, 2);
+  }
+
+  // 2. Explicit 0.3.0 config overrides ocr, tracker, and log_writer pinning.
+  {
+    const std::string cfg_030 = R"({
+      "contract_version": "0.3.0",
+      "capture": {
+        "source": "synthetic",
+        "width": 640,
+        "height": 480,
+        "fps": 30.0,
+        "pixel_format": "BGR8",
+        "buffer_pool_size": 16
+      },
+      "backend": { "type": "fake", "precision": "fp32" },
+      "thread_cpu_pinning": { "capture": 0, "detector": 1, "logger": 2, "log_writer": 3 },
+      "thresholds": { "detector_conf": 0.5, "detector_nms_iou": 0.45, "ocr_conf": 0.6 },
+      "ocr": { "gating": "off", "max_retries": 2 },
+      "tracker": {
+        "max_tracks": 32,
+        "min_confirm_frames": 4,
+        "max_missed_frames": 20,
+        "iou_threshold": 0.4
+      },
+      "model_package_path": "fake://0.1.0",
+      "logging": { "path": "stdout", "max_file_size_mb": 10, "max_rotated_files": 3, "queue_capacity": 4 },
+      "rtsp": { "enabled": false }
+    })";
+    const auto res = load_runtime_config_from_string(cfg_030);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_FALSE(res.config.ocr.gating_enabled);
+    EXPECT_EQ(res.config.ocr.max_retries, 2u);
+    EXPECT_EQ(res.config.tracker.max_tracks, 32u);
+    EXPECT_EQ(res.config.tracker.min_confirm_frames, 4u);
+    EXPECT_EQ(res.config.tracker.max_missed_frames, 20u);
+    EXPECT_DOUBLE_EQ(res.config.tracker.iou_threshold, 0.4);
+    EXPECT_EQ(res.config.thread_cpu_pinning.log_writer_core, 3);
+
+    const auto opts = to_pipeline_options(res.config);
+    EXPECT_EQ(opts.log_writer_core, 3);
+  }
+}
+
+TEST(ConfigLoaderTest, RejectsInvalidOcrTrackerAndLogWriterPinningFields) {
+  auto make_with_extra = [](const std::string& extra) {
+    std::string base = make_valid_json();
+    const auto end_pos = base.rfind('}');
+    base.insert(end_pos, ", " + extra);
+    return base;
+  };
+
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("ocr": {"gating": "auto"})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("ocr": {"gating": true})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("ocr": {"max_retries": -1})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("ocr": {"max_retries": 33})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("ocr": {"unknown": 1})")).ok);
+
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"max_tracks": 0})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"max_tracks": 1025})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"min_confirm_frames": 0})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"max_missed_frames": 0})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"iou_threshold": -0.1})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"iou_threshold": 1.1})")).ok);
+  EXPECT_FALSE(load_runtime_config_from_string(make_with_extra(R"("tracker": {"extra": 1})")).ok);
+
+  std::string neg_log_writer = make_valid_json();
+  const auto logger_pos = neg_log_writer.find(R"("logger": 2)");
+  ASSERT_NE(logger_pos, std::string::npos);
+  neg_log_writer.replace(logger_pos, 11, R"("logger": 2, "log_writer": -1)");
+  EXPECT_FALSE(load_runtime_config_from_string(neg_log_writer).ok);
+}
+
+#ifdef EDGEALPR_SOURCE_DIR
+TEST(LogRecordSchemaValidatorTest, ValidatesContractDLogRecordSchemaConstraints) {
+  const auto validator = edgealpr::testing::LogRecordSchemaValidator::load_from_file(
+      edgealpr::testing::LogRecordSchemaValidator::default_schema_path(EDGEALPR_SOURCE_DIR));
+
+  std::string err;
+  const std::string valid_line =
+      R"({"wall_ts_utc":"2026-12-08T12:00:00.123456Z","track_id":1,"plate_text":"51A-12345","confidence":0.91,"bbox":{"x1":10.0,"y1":20.0,"x2":110.0,"y2":60.0},"model_package_version":"0.1.0","backend_name":"onnxruntime"})";
+  EXPECT_TRUE(validator.validate_line(valid_line, &err)) << err;
+
+  // Missing required field, extra field, bad timestamp, empty plate_text, invalid confidence, bad backend_name.
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08T12:00:00Z","track_id":1,"plate_text":"51A","confidence":0.9,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0"})"));
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08T12:00:00Z","track_id":1,"plate_text":"51A","confidence":0.9,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0","backend_name":"fake","extra":true})"));
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08 12:00:00","track_id":1,"plate_text":"51A","confidence":0.9,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0","backend_name":"fake"})"));
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08T12:00:00Z","track_id":1,"plate_text":"","confidence":0.9,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0","backend_name":"fake"})"));
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08T12:00:00Z","track_id":1,"plate_text":"51A","confidence":1.2,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0","backend_name":"fake"})"));
+  EXPECT_FALSE(validator.validate_line(
+      R"({"wall_ts_utc":"2026-12-08T12:00:00Z","track_id":1,"plate_text":"51A","confidence":0.9,"bbox":{"x1":0,"y1":0,"x2":1,"y2":1},"model_package_version":"0.1.0","backend_name":"unknown"})"));
+}
+#endif
 
 }  // namespace edgealpr::io::testing

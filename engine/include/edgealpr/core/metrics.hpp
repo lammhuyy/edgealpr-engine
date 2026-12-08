@@ -74,6 +74,19 @@ struct PipelineMetrics {
   std::uint64_t rss_start_bytes = 0;
   std::uint64_t rss_end_bytes = 0;
 
+  std::uint64_t ocr_calls = 0;
+  std::uint64_t tracks_created = 0;
+  std::uint64_t tracks_confirmed = 0;
+  std::uint64_t tracks_expired = 0;
+  std::uint64_t tracks_dropped_capacity = 0;
+
+  QueueSnapshot log_queue{};
+  std::uint64_t log_records_written = 0;
+  std::uint64_t log_write_errors = 0;
+
+  double cpu_time_sec = 0.0;
+  double wall_time_sec = 0.0;
+
   QueueSnapshot q1{};
   QueueSnapshot q2{};
 

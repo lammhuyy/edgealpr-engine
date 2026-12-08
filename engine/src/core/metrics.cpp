@@ -197,6 +197,27 @@ std::string PipelineMetrics::format_shutdown_report() const {
   oss << "Queues:\n";
   format_queue_line(oss, "q1_cap_to_infer", q1);
   format_queue_line(oss, "q2_infer_to_out", q2);
+  format_queue_line(oss, "q_log_writer", log_queue);
+
+  const double ocr_ratio =
+      frames_processed > 0
+          ? static_cast<double>(ocr_calls) / static_cast<double>(frames_processed)
+          : 0.0;
+  oss << "ALPR & Tracking:\n";
+  oss << "  ocr_calls:             " << ocr_calls << '\n';
+  oss << std::fixed << std::setprecision(4);
+  oss << "  ocr_calls_per_frame:   " << ocr_ratio << '\n';
+  oss << "  tracks_created:        " << tracks_created << '\n';
+  oss << "  tracks_confirmed:      " << tracks_confirmed << '\n';
+  oss << "  tracks_expired:        " << tracks_expired << '\n';
+  oss << "  tracks_dropped_cap:    " << tracks_dropped_capacity << '\n';
+  oss << "Log Writer:\n";
+  oss << "  records_written:       " << log_records_written << '\n';
+  oss << "  records_dropped:       " << log_queue.counters.dropped << '\n';
+  oss << "  write_errors:          " << log_write_errors << '\n';
+  oss << "Process Timing:\n";
+  oss << "  cpu_time_sec:          " << cpu_time_sec << '\n';
+  oss << "  wall_time_sec:         " << wall_time_sec << '\n';
 
   oss << "Latency (us, steady_clock):\n";
   oss << std::fixed << std::setprecision(1);

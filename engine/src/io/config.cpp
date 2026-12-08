@@ -435,8 +435,8 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
       "thresholds",       "model_package_path", "logging", "rtsp",
   };
   static const std::set<std::string> kRootAllowed = {
-      "contract_version", "capture",  "camera",  "backend", "thread_cpu_pinning",
-      "thresholds",       "model_package_path", "logging", "rtsp",
+      "contract_version", "capture", "camera", "backend", "thread_cpu_pinning",
+      "thresholds", "ocr", "tracker", "model_package_path", "logging", "rtsp",
   };
   std::string err;
   if (!check_object_keys(root, "root", kRootReq, kRootAllowed, err)) {
@@ -558,6 +558,9 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
     cfg.thread_cpu_pinning.inference_core =
         pin.contains("detector") ? pin.at("detector").get<int>() : pin.at("inference").get<int>();
     cfg.thread_cpu_pinning.output_core = pin.at("logger").get<int>();
+    cfg.thread_cpu_pinning.log_writer_core =
+        pin.contains("log_writer") ? pin.at("log_writer").get<int>()
+                                   : cfg.thread_cpu_pinning.output_core;
   }
 
   // 5. thresholds
@@ -595,6 +598,77 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
         return fail(err);
       }
       cfg.thresholds.min_confirm_frames = mcf;
+    }
+  }
+
+  // 5b. ocr (optional; defaults to gating="on", max_retries=3)
+  if (root.contains("ocr")) {
+    const Json& ocr = root.at("ocr");
+    static const std::set<std::string> kOcrReq = {};
+    static const std::set<std::string> kOcrAllowed = {"gating", "max_retries"};
+    if (!check_object_keys(ocr, "ocr", kOcrReq, kOcrAllowed, err)) {
+      return fail(err);
+    }
+    if (ocr.contains("gating")) {
+      std::string gating_str;
+      if (!get_non_empty_string(ocr.at("gating"), "ocr.gating", gating_str, err)) {
+        return fail(err);
+      }
+      if (gating_str == "on") {
+        cfg.ocr.gating_enabled = true;
+      } else if (gating_str == "off") {
+        cfg.ocr.gating_enabled = false;
+      } else {
+        return fail("Invalid ocr.gating '" + gating_str + "' (expected 'on' or 'off')");
+      }
+    }
+    if (ocr.contains("max_retries")) {
+      if (!get_u32_bounded(ocr.at("max_retries"), "ocr.max_retries", 0, 32,
+                           cfg.ocr.max_retries, err)) {
+        return fail(err);
+      }
+    }
+  }
+
+  // 5c. tracker (optional; defaults max_tracks=64, min_confirm_frames=thresholds|3, max_missed=15, iou=0.3)
+  cfg.tracker.min_confirm_frames = cfg.thresholds.min_confirm_frames.value_or(3u);
+  if (root.contains("tracker")) {
+    const Json& tr = root.at("tracker");
+    static const std::set<std::string> kTrReq = {};
+    static const std::set<std::string> kTrAllowed = {
+        "max_tracks", "min_confirm_frames", "max_missed_frames", "iou_threshold",
+    };
+    if (!check_object_keys(tr, "tracker", kTrReq, kTrAllowed, err)) {
+      return fail(err);
+    }
+    if (tr.contains("max_tracks")) {
+      if (!get_u32_bounded(tr.at("max_tracks"), "tracker.max_tracks", 1, 1024,
+                           cfg.tracker.max_tracks, err)) {
+        return fail(err);
+      }
+    }
+    if (tr.contains("min_confirm_frames")) {
+      if (!get_u32_bounded(tr.at("min_confirm_frames"), "tracker.min_confirm_frames", 1,
+                           std::numeric_limits<std::uint32_t>::max(),
+                           cfg.tracker.min_confirm_frames, err)) {
+        return fail(err);
+      }
+    }
+    if (tr.contains("max_missed_frames")) {
+      if (!get_u32_bounded(tr.at("max_missed_frames"), "tracker.max_missed_frames", 1,
+                           std::numeric_limits<std::uint32_t>::max(),
+                           cfg.tracker.max_missed_frames, err)) {
+        return fail(err);
+      }
+    }
+    if (tr.contains("iou_threshold")) {
+      if (!get_double(tr.at("iou_threshold"), "tracker.iou_threshold",
+                      cfg.tracker.iou_threshold, err)) {
+        return fail(err);
+      }
+      if (cfg.tracker.iou_threshold < 0.0 || cfg.tracker.iou_threshold > 1.0) {
+        return fail("tracker.iou_threshold must be in [0.0, 1.0]");
+      }
     }
   }
 
@@ -744,6 +818,7 @@ core::PipelineOptions to_pipeline_options(const RuntimeConfig& config) {
   opts.capture_core = config.thread_cpu_pinning.capture_core;
   opts.inference_core = config.thread_cpu_pinning.inference_core;
   opts.output_core = config.thread_cpu_pinning.output_core;
+  opts.log_writer_core = config.thread_cpu_pinning.log_writer_core;
   opts.backend_name = config.backend.type;
 
   constexpr std::string_view kFakePrefix = "fake://";

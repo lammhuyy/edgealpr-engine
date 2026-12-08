@@ -2,11 +2,14 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
+
+#include <nlohmann/json.hpp>
 
 #include "edgealpr/backends/fake_backend.hpp"
 #include "edgealpr/capture/source_factory.hpp"
@@ -14,7 +17,7 @@
 #include "edgealpr/core/pipeline.hpp"
 #include "edgealpr/core/thread_pinning.hpp"
 #include "edgealpr/io/config.hpp"
-#include "edgealpr/io/jsonl_writer.hpp"
+#include "edgealpr/io/log_writer/async_log_writer.hpp"
 #include "edgealpr/io/signal_handler.hpp"
 #include "edgealpr/model_package/package_loader.hpp"
 #include "edgealpr/vision/alpr_inference_stage.hpp"
@@ -28,7 +31,7 @@ namespace {
 void print_usage() {
   std::cerr << "Usage: edgealpr_engine --config <path/to/config.json> "
                "[--intra-op-threads <N>] [--duration-sec <seconds>] "
-               "[--fake-latency-ms <ms>] [--help]\n";
+               "[--fake-latency-ms <ms>] [--benchmark-out <path.json>] [--help]\n";
 }
 
 bool parse_non_negative_int64(const char* text, std::int64_t& out) noexcept {
@@ -57,7 +60,6 @@ edgealpr::inference::ModelSpec build_skeleton_model_spec(
     return edgealpr::backends::make_default_model_spec(
         opts.width, opts.height, 1u, precision, edgealpr::inference::DataType::kUInt8);
   }
-  // Planar formats (NV12 / YUV420): match exact byte count as a 2D [1, bytes] input view.
   auto spec = edgealpr::backends::make_default_model_spec(
       opts.width, opts.height, 1u, precision, edgealpr::inference::DataType::kUInt8);
   const auto total_bytes = edgealpr::core::FrameBufferPool::compute_frame_bytes(
@@ -66,10 +68,58 @@ edgealpr::inference::ModelSpec build_skeleton_model_spec(
   return spec;
 }
 
+bool write_benchmark_json(const std::string& out_path,
+                          const edgealpr::io::RuntimeConfig& cfg,
+                          const edgealpr::core::PipelineMetrics& metrics) {
+  try {
+    const double ocr_ratio =
+        metrics.frames_processed > 0
+            ? static_cast<double>(metrics.ocr_calls) /
+                  static_cast<double>(metrics.frames_processed)
+            : 0.0;
+    const double cpu_util_pct =
+        metrics.wall_time_sec > 0.0
+            ? (metrics.cpu_time_sec / metrics.wall_time_sec) * 100.0
+            : 0.0;
+    const auto s2 = metrics.stage2_inference.summarize();
+
+    nlohmann::json bench = {
+        {"mode", cfg.ocr.gating_enabled ? "on" : "off"},
+        {"video_path", cfg.capture.source_type == edgealpr::io::CaptureSourceType::kFile
+                           ? nlohmann::json(cfg.capture.file_path)
+                           : nlohmann::json(cfg.capture.source)},
+        {"ocr_calls", metrics.ocr_calls},
+        {"frames_produced", metrics.frames_produced},
+        {"frames_processed", metrics.frames_processed},
+        {"ocr_calls_per_frame", ocr_ratio},
+        {"cpu_time_sec", metrics.cpu_time_sec},
+        {"wall_time_sec", metrics.wall_time_sec},
+        {"cpu_utilization_pct", cpu_util_pct},
+        {"accuracy", nullptr},
+        {"tracks_confirmed", metrics.tracks_confirmed},
+        {"tracks_dropped_capacity", metrics.tracks_dropped_capacity},
+        {"log_records_written", metrics.log_records_written},
+        {"log_records_dropped", metrics.log_queue.counters.dropped},
+        {"stage2_latency_us", {{"p50", s2.p50_us}, {"p95", s2.p95_us}, {"p99", s2.p99_us}}},
+        {"rss_kb",
+         {{"start", metrics.rss_start_bytes / 1024u}, {"end", metrics.rss_end_bytes / 1024u}}},
+    };
+    std::ofstream ofs(out_path, std::ios::out | std::ios::trunc);
+    if (!ofs.is_open()) {
+      return false;
+    }
+    ofs << bench.dump(2) << '\n';
+    return ofs.good();
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   std::string config_path;
+  std::string benchmark_out_path;
   std::int64_t intra_op_threads = 1;
   std::int64_t duration_sec = 0;
   std::int64_t fake_latency_ms = 0;
@@ -86,6 +136,12 @@ int main(int argc, char* argv[]) {
         return 1;
       }
       config_path = argv[++i];
+    } else if (arg == "--benchmark-out") {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        std::cerr << "Error: --benchmark-out requires a non-empty file path\n";
+        return 1;
+      }
+      benchmark_out_path = argv[++i];
     } else if (arg == "--intra-op-threads") {
       if (i + 1 >= argc || !parse_non_negative_int64(argv[i + 1], intra_op_threads) ||
           intra_op_threads <= 0 ||
@@ -131,7 +187,8 @@ int main(int argc, char* argv[]) {
 
   std::string pin_err;
   if (!edgealpr::core::validate_pipeline_cpu_cores(
-          opts.capture_core, opts.inference_core, opts.output_core, &pin_err)) {
+          opts.capture_core, opts.inference_core, opts.output_core, opts.log_writer_core,
+          &pin_err)) {
     std::cerr << "CPU pinning error: " << pin_err << '\n';
     return 2;
   }
@@ -205,6 +262,13 @@ int main(int argc, char* argv[]) {
     stage_cfg.max_src_width = opts.width;
     stage_cfg.max_src_height = opts.height;
     stage_cfg.ocr_conf_threshold = static_cast<float>(cfg.thresholds.ocr_conf);
+    stage_cfg.ocr_gating_enabled = cfg.ocr.gating_enabled;
+    stage_cfg.ocr_max_retries = cfg.ocr.max_retries;
+    stage_cfg.tracker.max_tracks = cfg.tracker.max_tracks;
+    stage_cfg.tracker.min_confirm_frames = cfg.tracker.min_confirm_frames;
+    stage_cfg.tracker.max_missed_frames = cfg.tracker.max_missed_frames;
+    stage_cfg.tracker.iou_threshold = static_cast<float>(cfg.tracker.iou_threshold);
+
     std::string stage_err;
     if (!ort_stage->initialize(*det_entry, std::move(det_backend),
                                *ocr_entry, std::move(ocr_backend),
@@ -219,9 +283,20 @@ int main(int argc, char* argv[]) {
     return 2;
   }
 
-  std::unique_ptr<edgealpr::io::JsonlWriter> sink;
+  std::unique_ptr<edgealpr::io::log_writer::AsyncLogWriter> sink;
   try {
-    sink = std::make_unique<edgealpr::io::JsonlWriter>(cfg.logging.path);
+    edgealpr::io::log_writer::AsyncLogWriterConfig lw_cfg{};
+    lw_cfg.file.path = cfg.logging.path;
+    lw_cfg.file.max_file_size_bytes =
+        static_cast<std::uint64_t>(cfg.logging.max_file_size_mb) * 1024ULL * 1024ULL;
+    lw_cfg.file.max_rotated_files = cfg.logging.max_rotated_files;
+    lw_cfg.queue_capacity = cfg.logging.queue_capacity;
+    lw_cfg.gated_mode = (cfg.backend.type == "onnxruntime") && cfg.ocr.gating_enabled;
+    lw_cfg.pin_thread = true;
+    lw_cfg.log_writer_core = opts.log_writer_core;
+    lw_cfg.model_package_version = opts.model_package_version;
+    lw_cfg.backend_name = opts.backend_name;
+    sink = std::make_unique<edgealpr::io::log_writer::AsyncLogWriter>(std::move(lw_cfg));
   } catch (const std::exception& e) {
     std::cerr << "Output initialization error: " << e.what() << '\n';
     return 2;
@@ -273,6 +348,11 @@ int main(int argc, char* argv[]) {
   pipeline->stop();
   const auto metrics = pipeline->collect_metrics();
   std::cerr << metrics.format_shutdown_report();
+
+  if (!benchmark_out_path.empty() && !write_benchmark_json(benchmark_out_path, cfg, metrics)) {
+    std::cerr << "Failed to write benchmark output JSON: " << benchmark_out_path << '\n';
+    return 2;
+  }
 
   if (!metrics.accounting_ok() || metrics.pool_in_use_at_shutdown != 0) {
     std::cerr << "Shutdown invariant check failed\n";

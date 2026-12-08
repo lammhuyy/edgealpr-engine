@@ -61,6 +61,41 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_jsonl_writer.cpp" AND TARGET ed
   )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_async_log_writer.cpp" AND TARGET edgealpr_io)
+  edgealpr_add_gtest(test_async_log_writer
+    unit/test_async_log_writer.cpp
+    edgealpr_io
+    edgealpr_core
+  )
+  target_compile_definitions(test_async_log_writer PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_tracker.cpp" AND TARGET edgealpr_tracker)
+  edgealpr_add_gtest(test_tracker
+    unit/test_tracker.cpp
+    edgealpr_tracker
+  )
+  target_compile_definitions(test_tracker PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_ocr_gate.cpp" AND TARGET edgealpr_vision AND TARGET edgealpr_tracker)
+  edgealpr_add_gtest(test_ocr_gate
+    unit/test_ocr_gate.cpp
+    edgealpr_vision
+    edgealpr_tracker
+    edgealpr_backends
+    edgealpr_core
+  )
+  target_compile_definitions(test_ocr_gate PRIVATE
+    $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_frame_copy.cpp" AND TARGET edgealpr_capture)
   edgealpr_add_gtest(test_frame_copy
     unit/test_frame_copy.cpp
@@ -217,6 +252,20 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_pipeline_saturation.cpp"
   )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_pipeline_throttled_sink.cpp"
+   AND TARGET edgealpr_backends
+   AND TARGET edgealpr_io)
+  edgealpr_add_gtest(test_pipeline_throttled_sink
+    integration/test_pipeline_throttled_sink.cpp
+    edgealpr_core
+    edgealpr_backends
+    edgealpr_io
+  )
+  target_compile_definitions(test_pipeline_throttled_sink PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+  )
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_pipeline.cpp"
    AND TARGET edgealpr_backend_onnxruntime
    AND TARGET edgealpr_vision
@@ -242,6 +291,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_
     )
   endif()
   target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
   )
 endif()

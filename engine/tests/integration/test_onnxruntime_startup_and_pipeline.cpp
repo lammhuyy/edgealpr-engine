@@ -9,12 +9,16 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <new>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "edgealpr/backends/fake_backend.hpp"
 #include "edgealpr/backends/onnxruntime_backend.hpp"
@@ -22,10 +26,12 @@
 #include "edgealpr/core/pipeline.hpp"
 #include "edgealpr/core/result_pool.hpp"
 #include "edgealpr/io/jsonl_writer.hpp"
+#include "edgealpr/io/log_writer/async_log_writer.hpp"
 #include "edgealpr/io/synthetic_source.hpp"
 #include "edgealpr/model_package/package_loader.hpp"
 #include "edgealpr/model_package/sha256.hpp"
 #include "edgealpr/vision/alpr_inference_stage.hpp"
+#include "../unit/log_record_schema_validator.hpp"
 
 #if defined(EDGEALPR_ENABLE_ALLOC_TRAP) && !defined(__SANITIZE_ADDRESS__) && \
     !defined(__SANITIZE_THREAD__)
@@ -258,11 +264,23 @@ TEST(OnnxRuntimeStartupAndPipelineTest, CliValidatesThreadsAndAbortsOnTamperedPa
   const std::filesystem::path log_path = tmp_root / "out.jsonl";
   write_runtime_config(cfg_path, pkg_copy.string(), log_path.string());
 
-  // 1. Valid CLI run with --intra-op-threads 2.
+  // 1. Valid CLI run with --intra-op-threads 2 and --benchmark-out.
   {
+    const std::filesystem::path bench_path = tmp_root / "bench.json";
     const auto res = run_cli("--config \"" + cfg_path.string() +
-                             "\" --intra-op-threads 2 --duration-sec 1");
+                             "\" --intra-op-threads 2 --duration-sec 1 --benchmark-out \"" +
+                             bench_path.string() + "\"");
     EXPECT_EQ(res.exit_code, 0) << res.stderr_output;
+    ASSERT_TRUE(std::filesystem::exists(bench_path));
+    const auto bench = nlohmann::json::parse(read_file_str(bench_path));
+    EXPECT_EQ(bench.at("mode").get<std::string>(), "on");
+    EXPECT_TRUE(bench.contains("ocr_calls"));
+    EXPECT_TRUE(bench.contains("frames_processed"));
+    EXPECT_TRUE(bench.contains("ocr_calls_per_frame"));
+    EXPECT_TRUE(bench.contains("cpu_time_sec"));
+    EXPECT_TRUE(bench.contains("wall_time_sec"));
+    EXPECT_TRUE(bench.contains("stage2_latency_us"));
+    EXPECT_TRUE(bench.contains("rss_kb"));
   }
 
   // 2. Invalid --intra-op-threads 0 and > INT_MAX fail with exit code 1.
@@ -538,6 +556,218 @@ TEST(OnnxRuntimeStartupAndPipelineTest,
     EXPECT_TRUE(all_ok);
     EXPECT_TRUE(frame_pool.release(frame.buffer));
   }
+}
+
+namespace {
+
+class FiniteTestSource final : public core::IFrameSource {
+ public:
+  FiniteTestSource(std::uint64_t total_frames, std::uint32_t width, std::uint32_t height)
+      : total_frames_(total_frames), width_(width), height_(height) {}
+
+  core::FrameProduceStatus produce(core::FrameBufferPool& pool,
+                                     const std::atomic<bool>& stop_requested,
+                                     pipeline::Frame& out_frame) noexcept override {
+    if (stop_requested.load(std::memory_order_acquire)) {
+      return core::FrameProduceStatus::kStopped;
+    }
+    if (seq_ >= total_frames_) {
+      return core::FrameProduceStatus::kEndOfStream;
+    }
+    auto handle = pool.acquire();
+    if (!handle.has_value()) {
+      return core::FrameProduceStatus::kPoolExhausted;
+    }
+    out_frame.buffer = *handle;
+    out_frame.seq_no = seq_++;
+    out_frame.capture_ts_monotonic_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    out_frame.width = width_;
+    out_frame.height = height_;
+    out_frame.pixel_format = pipeline::PixelFormat::kBGR8;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return core::FrameProduceStatus::kProduced;
+  }
+
+  void notify_stop() noexcept override {}
+
+ private:
+  std::uint64_t total_frames_;
+  std::uint32_t width_;
+  std::uint32_t height_;
+  std::uint64_t seq_ = 0;
+};
+
+}  // namespace
+
+TEST(OnnxRuntimeStartupAndPipelineTest,
+     GatedVsUngatedModesPreserveOffParityDeduplicateTracksAndEmitSchemaValidJsonl) {
+  model_package::PackageModelEntry det_entry{};
+  det_entry.role = model_package::ModelRole::kDetector;
+  det_entry.input.tensor = inference::TensorSpec{
+      "images", inference::Shape{{1, 3, 16, 16}, 4}, inference::DataType::kFloat32};
+  det_entry.input.layout = model_package::TensorLayout::kNchw;
+  det_entry.input.color_order = model_package::ColorOrder::kRgb;
+  det_entry.input.normalization.mode = model_package::NormalizationMode::kScale;
+  det_entry.input.normalization.scale = 1.0f / 255.0f;
+  det_entry.input.resize_policy =
+      model_package::ResizePolicy{model_package::ResizeMode::kLetterbox, 114u};
+  model_package::DetectorOutputSpec det_out{};
+  det_out.tensors.push_back(inference::TensorSpec{
+      "output0", inference::Shape{{1, 5, 1}, 3}, inference::DataType::kFloat32});
+  det_out.box_format = model_package::BoxFormat::kXywh;
+  det_out.coords_normalized = true;
+  det_out.nms_applied = false;
+  det_out.score_semantics = model_package::DetectorScoreSemantics::kClassProb;
+  det_entry.detector_output = det_out;
+  det_entry.detector_postprocess = model_package::DetectorPostprocessSpec{0.5f, 0.45f};
+
+  model_package::PackageModelEntry ocr_entry{};
+  ocr_entry.role = model_package::ModelRole::kOcr;
+  ocr_entry.input.tensor = inference::TensorSpec{
+      "plate_crop", inference::Shape{{1, 3, 8, 16}, 4}, inference::DataType::kFloat32};
+  ocr_entry.input.layout = model_package::TensorLayout::kNchw;
+  ocr_entry.input.color_order = model_package::ColorOrder::kRgb;
+  ocr_entry.input.normalization.mode = model_package::NormalizationMode::kScale;
+  ocr_entry.input.normalization.scale = 1.0f / 255.0f;
+  ocr_entry.input.resize_policy =
+      model_package::ResizePolicy{model_package::ResizeMode::kStretch, 0u};
+  model_package::OcrOutputSpec ocr_out{};
+  ocr_out.tensors.push_back(inference::TensorSpec{
+      "logits", inference::Shape{{1, 8, 7}, 3}, inference::DataType::kFloat32});
+  ocr_out.score_semantics = model_package::OcrScoreSemantics::kLogit;
+  ocr_entry.ocr_output = ocr_out;
+  model_package::OcrPostprocessSpec ocr_post{};
+  ocr_post.charset_file = "charset.txt";
+  ocr_post.blank_token_index = 0u;
+  ocr_post.decoding = model_package::OcrDecodingMode::kCtcGreedy;
+  ocr_post.charset = {"<blank>", "5", "1", "A", "-", "2", "3"};
+  ocr_entry.ocr_postprocess = ocr_post;
+
+  const std::vector<float> det_vals = {0.5f, 0.5f, 0.5f, 0.4f, 0.95f};
+  std::vector<std::uint8_t> det_bytes(det_vals.size() * sizeof(float));
+  std::memcpy(det_bytes.data(), det_vals.data(), det_bytes.size());
+
+  const std::size_t seq[8] = {1, 2, 3, 4, 2, 5, 6, 0};
+  std::vector<float> ocr_logits(8u * 7u, -5.0f);
+  for (std::size_t t = 0; t < 8u; ++t) {
+    ocr_logits[t * 7u + seq[t]] = 8.0f;
+  }
+  std::vector<std::uint8_t> ocr_bytes(ocr_logits.size() * sizeof(float));
+  std::memcpy(ocr_bytes.data(), ocr_logits.data(), ocr_bytes.size());
+
+  auto run_pipeline_mode = [&](bool gating_on, const std::filesystem::path& log_path) {
+    backends::FakeBackendConfig det_cfg{};
+    det_cfg.raw_frames = {{{det_bytes}}};
+    auto det_be = std::make_unique<backends::FakeBackend>(std::move(det_cfg));
+    inference::ModelSpec det_spec{};
+    det_spec.model_path = "fake://0.1.0";
+    det_spec.input = det_entry.input.tensor;
+    det_spec.outputs = det_entry.detector_output->tensors;
+    EXPECT_TRUE(det_be->load(det_spec).ok());
+
+    backends::FakeBackendConfig ocr_cfg{};
+    ocr_cfg.raw_frames = {{{ocr_bytes}}};
+    auto ocr_be = std::make_unique<backends::FakeBackend>(std::move(ocr_cfg));
+    inference::ModelSpec ocr_spec{};
+    ocr_spec.model_path = "fake://0.1.0";
+    ocr_spec.input = ocr_entry.input.tensor;
+    ocr_spec.outputs = ocr_entry.ocr_output->tensors;
+    EXPECT_TRUE(ocr_be->load(ocr_spec).ok());
+
+    auto stage = std::make_unique<vision::AlprInferenceStage>();
+    vision::AlprInferenceStageConfig scfg{};
+    scfg.max_src_width = 64u;
+    scfg.max_src_height = 64u;
+    scfg.ocr_conf_threshold = 0.6f;
+    scfg.ocr_gating_enabled = gating_on;
+    scfg.ocr_max_retries = 3u;
+    scfg.tracker = tracker::TrackerConfig{64, 3, 15, 0.3f};
+    EXPECT_TRUE(stage->initialize(det_entry, std::move(det_be), ocr_entry, std::move(ocr_be), scfg));
+
+    std::remove(log_path.c_str());
+    io::log_writer::AsyncLogWriterConfig lw_cfg{};
+    lw_cfg.file.path = log_path.string();
+    lw_cfg.queue_capacity = 32u;
+    lw_cfg.gated_mode = gating_on;
+    lw_cfg.pin_thread = false;
+    lw_cfg.model_package_version = "0.1.0";
+    lw_cfg.backend_name = "fake";
+    auto sink = std::make_unique<io::log_writer::AsyncLogWriter>(std::move(lw_cfg));
+
+    std::promise<void> eos_promise;
+    auto eos_future = eos_promise.get_future();
+
+    core::PipelineOptions opts{};
+    opts.width = 64u;
+    opts.height = 64u;
+    opts.fps = 30.0;
+    opts.pixel_format = pipeline::PixelFormat::kBGR8;
+    opts.buffer_pool_size = 16u;
+    opts.q1_capacity = 4u;
+    opts.q2_capacity = 4u;
+    opts.pin_threads = false;
+    opts.model_package_version = "0.1.0";
+    opts.backend_name = "fake";
+    opts.on_capture_eos = [&eos_promise]() { eos_promise.set_value(); };
+
+    auto src = std::make_unique<FiniteTestSource>(20u, 64u, 64u);
+    core::Pipeline pipeline(opts, std::move(src), std::move(stage), std::move(sink));
+    pipeline.start();
+    EXPECT_EQ(eos_future.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    pipeline.stop();
+    return pipeline.collect_metrics();
+  };
+
+  const std::filesystem::path tmp_dir =
+      std::filesystem::temp_directory_path() / "edgealpr_test_gating_parity";
+  std::filesystem::remove_all(tmp_dir);
+  std::filesystem::create_directories(tmp_dir);
+
+  const std::filesystem::path off_log = tmp_dir / "off.jsonl";
+  const std::filesystem::path on_log = tmp_dir / "on.jsonl";
+  const auto off_metrics = run_pipeline_mode(false, off_log);
+  const auto on_metrics = run_pipeline_mode(true, on_log);
+
+  EXPECT_EQ(off_metrics.frames_produced, 20u);
+  EXPECT_EQ(off_metrics.frames_processed, 20u);
+  EXPECT_EQ(off_metrics.ocr_calls, 20u);
+  EXPECT_EQ(off_metrics.log_records_written, 20u);
+  EXPECT_TRUE(off_metrics.accounting_ok());
+  EXPECT_EQ(off_metrics.pool_in_use_at_shutdown, 0u);
+
+  EXPECT_EQ(on_metrics.frames_produced, 20u);
+  EXPECT_EQ(on_metrics.frames_processed, 20u);
+  EXPECT_EQ(on_metrics.ocr_calls, 1u);
+  EXPECT_LT(static_cast<double>(on_metrics.ocr_calls) /
+                static_cast<double>(on_metrics.frames_processed),
+            0.1);
+  EXPECT_EQ(on_metrics.log_records_written, 1u);
+  EXPECT_TRUE(on_metrics.accounting_ok());
+  EXPECT_EQ(on_metrics.pool_in_use_at_shutdown, 0u);
+
+#ifdef EDGEALPR_SOURCE_DIR
+  const auto validator = edgealpr::testing::LogRecordSchemaValidator::load_from_file(
+      edgealpr::testing::LogRecordSchemaValidator::default_schema_path(EDGEALPR_SOURCE_DIR));
+  for (const auto& p : {off_log, on_log}) {
+    std::ifstream ifs(p);
+    std::string line;
+    std::size_t count = 0;
+    while (std::getline(ifs, line)) {
+      if (line.empty()) {
+        continue;
+      }
+      std::string err;
+      EXPECT_TRUE(validator.validate_line(line, &err)) << err << " file=" << p;
+      ++count;
+    }
+    EXPECT_EQ(count, p == off_log ? 20u : 1u);
+  }
+#endif
+
+  std::filesystem::remove_all(tmp_dir);
 }
 
 }  // namespace edgealpr::integration::testing

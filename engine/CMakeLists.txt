@@ -102,12 +102,31 @@ if(EDGEALPR_MODEL_PACKAGE_SOURCES)
   )
 endif()
 
+# Tracker library (fixed-capacity greedy IoU plate tracker; zero vendor or JSON headers).
+set(EDGEALPR_TRACKER_SOURCES)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tracker/tracker.cpp")
+  list(APPEND EDGEALPR_TRACKER_SOURCES src/tracker/tracker.cpp)
+endif()
+if(EDGEALPR_TRACKER_SOURCES)
+  add_library(edgealpr_tracker STATIC ${EDGEALPR_TRACKER_SOURCES})
+  target_include_directories(edgealpr_tracker PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(edgealpr_tracker
+    PUBLIC
+      edgealpr_contracts
+    PRIVATE
+      edgealpr_warnings
+  )
+endif()
+
 # Vision library (manifest-driven preprocessing and detector/OCR postprocessing; zero JSON/ORT/OpenCV).
 set(EDGEALPR_VISION_SOURCES)
 foreach(_vis_src IN ITEMS
   src/vision/preprocess.cpp
   src/vision/detector_postprocess.cpp
   src/vision/ocr_postprocess.cpp
+  src/vision/ocr_gate/ocr_gate.cpp
   src/vision/alpr_inference_stage.cpp
 )
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_vis_src}")
@@ -128,6 +147,9 @@ if(EDGEALPR_VISION_SOURCES AND TARGET edgealpr_model_package)
     PRIVATE
       edgealpr_warnings
   )
+  if(TARGET edgealpr_tracker)
+    target_link_libraries(edgealpr_vision PUBLIC edgealpr_tracker)
+  endif()
 endif()
 
 # Backends library (enabled once backend sources are present).
@@ -174,6 +196,8 @@ foreach(_io_src IN ITEMS
   src/io/synthetic_source.cpp
   src/io/jsonl_writer.cpp
   src/io/signal_handler.cpp
+  src/io/log_writer/rotating_file.cpp
+  src/io/log_writer/async_log_writer.cpp
 )
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_io_src}")
     list(APPEND EDGEALPR_IO_SOURCES "${_io_src}")
@@ -258,6 +282,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" AND TARGET edgealpr_backend
   endif()
   if(TARGET edgealpr_model_package)
     target_link_libraries(edgealpr_engine PRIVATE edgealpr_model_package)
+  endif()
+  if(TARGET edgealpr_tracker)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_tracker)
   endif()
   if(TARGET edgealpr_vision)
     target_link_libraries(edgealpr_engine PRIVATE edgealpr_vision)

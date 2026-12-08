@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <stdexcept>
 #include <utility>
 
@@ -37,8 +38,13 @@ void validate_options(const PipelineOptions& opts,
   }
   if (opts.pin_threads) {
     std::string pin_err;
-    if (!validate_pipeline_cpu_cores(
-            opts.capture_core, opts.inference_core, opts.output_core, &pin_err)) {
+    const bool pin_ok =
+        opts.log_writer_core >= 0
+            ? validate_pipeline_cpu_cores(opts.capture_core, opts.inference_core,
+                                          opts.output_core, opts.log_writer_core, &pin_err)
+            : validate_pipeline_cpu_cores(opts.capture_core, opts.inference_core,
+                                          opts.output_core, &pin_err);
+    if (!pin_ok) {
       throw PinningError(pin_err);
     }
   }
@@ -48,6 +54,15 @@ std::int64_t steady_now_ns() noexcept {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
+}
+
+std::int64_t process_cpu_now_ns() noexcept {
+  struct timespec ts {};
+  if (::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) {
+    return 0;
+  }
+  return (static_cast<std::int64_t>(ts.tv_sec) * 1000000000LL) +
+         static_cast<std::int64_t>(ts.tv_nsec);
 }
 
 }  // namespace
@@ -100,6 +115,13 @@ void Pipeline::start() {
     throw std::logic_error("Pipeline::start() called more than once");
   }
 
+  try {
+    sink_->start();
+  } catch (...) {
+    started_.store(false, std::memory_order_release);
+    throw;
+  }
+
   std::promise<int> p1;
   std::promise<int> p2;
   std::promise<int> p3;
@@ -126,6 +148,8 @@ void Pipeline::start() {
     throw PinningError(describe_pin_error("logger/output", options_.output_core, rc3));
   }
   rss_start_bytes_ = read_process_rss_bytes();
+  wall_start_ns_ = steady_now_ns();
+  cpu_start_ns_ = process_cpu_now_ns();
 }
 
 void Pipeline::stop() {
@@ -164,15 +188,22 @@ void Pipeline::stop() {
   if (t3_output_.joinable()) {
     t3_output_.join();
   }
-  const std::size_t q2_evicted = q2_.drain_evict([this](pipeline::DetectionResult&& res) {
-    frame_pool_.release(res.frame);
-    result_pool_.release(std::move(res));
+  std::size_t q2_frame_evicted = 0;
+  (void)q2_.drain_evict([this, &q2_frame_evicted](Stage2Packet&& pkt) {
+    if (!pkt.is_flush_only && pkt.detection.frame.pool_slot != pipeline::kInvalidPoolSlot) {
+      frame_pool_.release(pkt.detection.frame);
+      ++q2_frame_evicted;
+    }
+    result_pool_.release_packet(std::move(pkt));
   });
-  if (q2_evicted > 0) {
-    dropped_shutdown_.fetch_add(q2_evicted, std::memory_order_relaxed);
+  if (q2_frame_evicted > 0) {
+    dropped_shutdown_.fetch_add(q2_frame_evicted, std::memory_order_relaxed);
   }
 
   sink_->flush();
+  sink_->stop();
+  wall_end_ns_ = steady_now_ns();
+  cpu_end_ns_ = process_cpu_now_ns();
   rss_end_bytes_ = read_process_rss_bytes();
 }
 
@@ -253,8 +284,8 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
     }
 
     const std::int64_t t2_start_ns = steady_now_ns();
-    auto res_opt = result_pool_.acquire();
-    if (!res_opt.has_value()) {
+    auto pkt_opt = result_pool_.acquire_packet();
+    if (!pkt_opt.has_value()) {
       frame_pool_.release(frame_opt->buffer);
       dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
       stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
@@ -262,16 +293,16 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
     }
 
     if (processor_ != nullptr) {
-      if (!processor_->process(*frame_opt, *res_opt)) {
+      if (!processor_->process(*frame_opt, pkt_opt->detection, pkt_opt->finalized_tracks)) {
         frame_pool_.release(frame_opt->buffer);
-        result_pool_.release(std::move(*res_opt));
+        result_pool_.release_packet(std::move(*pkt_opt));
         dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
         stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
         continue;
       }
-      res_opt->frame = frame_opt->buffer;
-      res_opt->seq_no = frame_opt->seq_no;
-      res_opt->capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
+      pkt_opt->detection.frame = frame_opt->buffer;
+      pkt_opt->detection.seq_no = frame_opt->seq_no;
+      pkt_opt->detection.capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
     } else {
       const inference::TensorView input_view{
           frame_opt->buffer.data,
@@ -284,25 +315,46 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
       const auto infer_res = backend_->infer(input_view);
       if (!infer_res.ok()) {
         frame_pool_.release(frame_opt->buffer);
-        result_pool_.release(std::move(*res_opt));
+        result_pool_.release_packet(std::move(*pkt_opt));
         dropped_infer_error_.fetch_add(1, std::memory_order_relaxed);
         stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
         continue;
       }
 
-      res_opt->frame = frame_opt->buffer;
-      res_opt->seq_no = frame_opt->seq_no;
-      res_opt->capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
+      pkt_opt->detection.frame = frame_opt->buffer;
+      pkt_opt->detection.seq_no = frame_opt->seq_no;
+      pkt_opt->detection.capture_ts_monotonic_ns = frame_opt->capture_ts_monotonic_ns;
       if (infer_res.value.has_value()) {
-        decode_outputs(*infer_res.value, *res_opt);
+        decode_outputs(*infer_res.value, pkt_opt->detection);
       }
     }
 
-    if (auto evicted = q2_.push_drop_oldest(std::move(*res_opt))) {
-      frame_pool_.release(evicted->frame);
-      result_pool_.release(std::move(*evicted));
+    if (auto evicted = q2_.push_drop_oldest(std::move(*pkt_opt))) {
+      if (!evicted->is_flush_only &&
+          evicted->detection.frame.pool_slot != pipeline::kInvalidPoolSlot) {
+        frame_pool_.release(evicted->detection.frame);
+      }
+      result_pool_.release_packet(std::move(*evicted));
     }
     stage2_hist_.record_ns(steady_now_ns() - t2_start_ns);
+  }
+
+  if (processor_ != nullptr) {
+    if (auto flush_pkt = result_pool_.acquire_packet()) {
+      flush_pkt->is_flush_only = true;
+      processor_->flush_finalized(flush_pkt->finalized_tracks);
+      if (!flush_pkt->finalized_tracks.empty()) {
+        if (auto evicted = q2_.push_drop_oldest(std::move(*flush_pkt))) {
+          if (!evicted->is_flush_only &&
+              evicted->detection.frame.pool_slot != pipeline::kInvalidPoolSlot) {
+            frame_pool_.release(evicted->detection.frame);
+          }
+          result_pool_.release_packet(std::move(*evicted));
+        }
+      } else {
+        result_pool_.release_packet(std::move(*flush_pkt));
+      }
+    }
   }
 }
 
@@ -319,18 +371,39 @@ void Pipeline::run_output(std::promise<int>* pin_promise) {
   }
 
   while (true) {
-    auto res_opt = q2_.pop_wait();
-    if (!res_opt.has_value()) {
+    auto pkt_opt = q2_.pop_wait();
+    if (!pkt_opt.has_value()) {
       break;
     }
 
-    const std::int64_t t3_start_ns = steady_now_ns();
-    const std::int64_t capture_ts = res_opt->capture_ts_monotonic_ns;
-    const bool write_ok = sink_->write_result(
-        *res_opt, options_.model_package_version, options_.backend_name);
+    if (pkt_opt->is_flush_only) {
+      if (!pkt_opt->finalized_tracks.empty() && sink_->handles_finalized_tracks()) {
+        (void)sink_->write_finalized_records(pkt_opt->finalized_tracks.data(),
+                                             pkt_opt->finalized_tracks.size(),
+                                             options_.model_package_version,
+                                             options_.backend_name);
+      }
+      result_pool_.release_packet(std::move(*pkt_opt));
+      continue;
+    }
 
-    frame_pool_.release(res_opt->frame);
-    result_pool_.release(std::move(*res_opt));
+    const std::int64_t t3_start_ns = steady_now_ns();
+    const std::int64_t capture_ts = pkt_opt->detection.capture_ts_monotonic_ns;
+    bool write_ok = true;
+    if (sink_->handles_finalized_tracks()) {
+      if (!pkt_opt->finalized_tracks.empty()) {
+        write_ok = sink_->write_finalized_records(pkt_opt->finalized_tracks.data(),
+                                                  pkt_opt->finalized_tracks.size(),
+                                                  options_.model_package_version,
+                                                  options_.backend_name);
+      }
+    } else {
+      write_ok = sink_->write_result(
+          pkt_opt->detection, options_.model_package_version, options_.backend_name);
+    }
+
+    frame_pool_.release(pkt_opt->detection.frame);
+    result_pool_.release_packet(std::move(*pkt_opt));
 
     const std::int64_t t3_end_ns = steady_now_ns();
     stage3_hist_.record_ns(t3_end_ns - t3_start_ns);
@@ -447,6 +520,28 @@ PipelineMetrics Pipeline::collect_metrics() const {
   }
   metrics.rss_start_bytes = rss_start_bytes_;
   metrics.rss_end_bytes = rss_end_bytes_;
+  if (processor_ != nullptr) {
+    const auto st = processor_->stage_stats();
+    metrics.ocr_calls = st.ocr_calls;
+    metrics.tracks_created = st.tracks_created;
+    metrics.tracks_confirmed = st.tracks_confirmed;
+    metrics.tracks_expired = st.tracks_expired;
+    metrics.tracks_dropped_capacity = st.tracks_dropped_capacity;
+  }
+  if (sink_ != nullptr) {
+    const auto lw = sink_->log_writer_stats();
+    metrics.log_queue = lw.queue;
+    metrics.log_records_written = lw.records_written;
+    metrics.log_write_errors = lw.write_errors;
+  }
+  metrics.wall_time_sec =
+      wall_end_ns_ > wall_start_ns_
+          ? static_cast<double>(wall_end_ns_ - wall_start_ns_) / 1e9
+          : 0.0;
+  metrics.cpu_time_sec =
+      cpu_end_ns_ > cpu_start_ns_
+          ? static_cast<double>(cpu_end_ns_ - cpu_start_ns_) / 1e9
+          : 0.0;
   metrics.q1 = snap.q1;
   metrics.q2 = snap.q2;
   return metrics;
