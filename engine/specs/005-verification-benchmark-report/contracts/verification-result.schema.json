@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EdgeALPR Verification Outcome Summary",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_type",
+    "schema_version",
+    "host_name",
+    "cpu_arch",
+    "tool",
+    "status",
+    "timestamp_utc",
+    "reproduction_command",
+    "hardware",
+    "software",
+    "project_findings_count",
+    "details"
+  ],
+  "properties": {
+    "schema_type": { "type": "string", "const": "verification_run" },
+    "schema_version": { "type": "string", "minLength": 1 },
+    "host_name": { "type": "string", "minLength": 1 },
+    "cpu_arch": { "type": "string", "minLength": 1 },
+    "tool": { "type": "string", "enum": ["sanitizers", "valgrind", "perf"] },
+    "status": { "type": "string", "enum": ["pass", "fail"] },
+    "timestamp_utc": { "type": "string", "minLength": 1 },
+    "reproduction_command": { "type": "string", "minLength": 1 },
+    "hardware": {
+      "type": "object",
+      "required": ["cpu_model", "cpu_cores", "ram_mb"],
+      "properties": {
+        "cpu_model": { "type": "string", "minLength": 1 },
+        "cpu_cores": { "type": "integer", "minimum": 1 },
+        "ram_mb": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "software": {
+      "type": "object",
+      "required": ["os", "kernel", "compiler", "onnxruntime_version", "gstreamer_version", "git_commit"],
+      "properties": {
+        "os": { "type": "string" },
+        "kernel": { "type": "string" },
+        "compiler": { "type": "string" },
+        "onnxruntime_version": { "type": "string" },
+        "gstreamer_version": { "type": "string" },
+        "git_commit": { "type": "string" }
+      }
+    },
+    "project_findings_count": { "type": "integer", "minimum": 0 },
+    "details": { "type": "object" }
+  }
+}
