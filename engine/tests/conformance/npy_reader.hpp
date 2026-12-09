@@ -32,6 +32,7 @@ struct GoldenCase {
 struct GoldenSuite {
   std::string contract_version{};
   GoldenTolerance fp32_tolerance{};
+  std::optional<GoldenTolerance> fp16_tolerance{};
   std::optional<GoldenTolerance> int8_tolerance{};
   std::vector<GoldenCase> cases{};
 };

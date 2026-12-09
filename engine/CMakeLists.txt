@@ -9,7 +9,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(EDGEALPR_ENABLE_ONNXRUNTIME "Enable ONNX Runtime backend" OFF)
+option(ENABLE_TENSORRT "Enable TensorRT GPU backend" OFF)
 option(EDGEALPR_ENABLE_TENSORRT "Enable TensorRT backend" OFF)
+
+set(_edgealpr_enable_tensorrt OFF)
+if(ENABLE_TENSORRT OR EDGEALPR_ENABLE_TENSORRT)
+  set(_edgealpr_enable_tensorrt ON)
+endif()
 option(EDGEALPR_ENABLE_RTSP "Enable RTSP streaming output" OFF)
 option(EDGEALPR_ENABLE_GSTREAMER "Enable GStreamer video file and Pi camera capture" OFF)
 option(EDGEALPR_BUILD_TESTS "Build GoogleTest suites" ON)
@@ -189,6 +195,41 @@ if(EDGEALPR_ENABLE_ONNXRUNTIME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/backe
   )
 endif()
 
+# Optional TensorRT GPU backend (zero CUDA/TensorRT headers exposed outside this target).
+if(_edgealpr_enable_tensorrt)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES 75 CACHE STRING "Target CUDA architectures" FORCE)
+  endif()
+  find_package(CUDAToolkit REQUIRED)
+  find_package(TensorRT REQUIRED)
+
+  set(EDGEALPR_TENSORRT_SOURCES)
+  foreach(_trt_src IN ITEMS
+    src/backends/tensorrt/tensorrt_backend.cpp
+    src/backends/tensorrt/trt_engine_cache.cpp
+  )
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_trt_src}")
+      list(APPEND EDGEALPR_TENSORRT_SOURCES "${_trt_src}")
+    endif()
+  endforeach()
+
+  if(EDGEALPR_TENSORRT_SOURCES)
+    add_library(edgealpr_backend_tensorrt STATIC ${EDGEALPR_TENSORRT_SOURCES})
+    target_include_directories(edgealpr_backend_tensorrt PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(edgealpr_backend_tensorrt
+      PUBLIC
+        edgealpr_contracts
+      PRIVATE
+        TensorRT::TensorRT
+        CUDA::cudart
+        edgealpr_model_package
+        edgealpr_warnings
+    )
+  endif()
+endif()
+
 # IO library (enabled once IO sources are present).
 set(EDGEALPR_IO_SOURCES)
 foreach(_io_src IN ITEMS
@@ -217,6 +258,9 @@ if(EDGEALPR_IO_SOURCES)
     PRIVATE
       edgealpr_warnings
   )
+  if(_edgealpr_enable_tensorrt)
+    target_compile_definitions(edgealpr_io PRIVATE EDGEALPR_HAS_TENSORRT=1)
+  endif()
 endif()
 
 # Capture library (GStreamer-free copy/backoff core + optional GStreamer 1.x sources).
@@ -292,6 +336,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" AND TARGET edgealpr_backend
   if(TARGET edgealpr_backend_onnxruntime)
     target_link_libraries(edgealpr_engine PRIVATE edgealpr_backend_onnxruntime)
     target_compile_definitions(edgealpr_engine PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+  endif()
+  if(TARGET edgealpr_backend_tensorrt)
+    target_link_libraries(edgealpr_engine PRIVATE edgealpr_backend_tensorrt)
+  endif()
+  if(_edgealpr_enable_tensorrt)
+    target_compile_definitions(edgealpr_engine PRIVATE EDGEALPR_HAS_TENSORRT=1)
   endif()
 endif()
 

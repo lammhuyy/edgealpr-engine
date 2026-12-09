@@ -6,10 +6,170 @@ Deterministic benchmark and verification summary rendered strictly from stored J
 
 | Host | Arch | CPU | Cores | RAM (MiB) | OS | Kernel | Compiler | ONNX Runtime | GStreamer | Git Commit |
 | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- |
+| `fablab-nnlh` | `x86_64` | Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz | 20 | 31878 | Ubuntu 26.04.1 LTS | `7.0.0-48-generic` | c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 | `onnxruntime-linux-x64-1.23.2` | `1.28.2` | `40855a7` |
 | `pi5-fabcom` | `aarch64` | Raspberry Pi 5 Model B Rev 1.0 | 4 | 8058 | Debian GNU/Linux 13 (trixie) | `6.18.60+rpt-rpi-2712` | c++ (Debian 14.2.0-19) 14.2.0 | `onnxruntime-linux-aarch64-1.23.2` | `1.26.2` | `2d24e0f` |
 | `sandbox` | `x86_64` | Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz | 20 | 31878 | Ubuntu 26.04.1 LTS | `7.0.0-44-generic` | c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0 | `onnxruntime-linux-x64-1.23.2` | `1.28.2` | `2d24e0f` |
 
 ## Benchmark Results
+
+### Host `fablab-nnlh` — Backend `onnxruntime` (`x86_64`)
+
+- **Test Clip**: `bench_clip.mkv` (`/home/fablabnnlh/edgealpr-engine/engine/bench/bench_clip.mkv`)  
+- **Warm-up Excluded**: `5 s` (`untimed_warmup_pass_discarded`)
+
+| Metric | `ocr.gating: on` | `ocr.gating: off` |
+| --- | ---: | ---: |
+| Frames Produced | 300 | 300 |
+| Frames Processed | 300 | 300 |
+| Sustained FPS | 457.04 fps | 453.65 fps |
+| Measured Wall Time | 0.656 s | 0.661 s |
+| End-to-End Latency p50 | 0.356 ms | 0.422 ms |
+| End-to-End Latency p95 | 0.438 ms | 0.520 ms |
+| End-to-End Latency p99 | 0.479 ms | 0.598 ms |
+| Stage 1 Capture (p50 / p95 / p99) | 0.207 / 0.223 / 0.240 ms | 0.203 / 0.219 / 0.235 ms |
+| Stage 2 Inference (p50 / p95 / p99) | 0.050 / 0.085 / 0.099 ms | 0.133 / 0.178 / 0.211 ms |
+| Stage 3 Output (p50 / p95 / p99) | 0.002 / 0.002 / 0.002 ms | 0.005 / 0.006 / 0.006 ms |
+| Process CPU Utilization | 104.27% | 111.08% |
+| Host CPU Utilization (All Cores Avg) | 6.32% | 6.52% |
+| Peak RSS (`VmHWM`) | 448244 kB | 445548 kB |
+| Frame Drops (Pipeline Total) | 0 | 0 |
+| Tracker Capacity Drops | 0 | 0 |
+| Log Queue Drops | 0 | 0 |
+| OCR Calls | 9 | 900 |
+| OCR Calls / Frame | 0.0300 | 3.0000 |
+| Plate Read Accuracy | 3/3 (100.0%) | 1/3 (33.3%) |
+| Valid JSONL Records | 3 | 300 |
+
+#### Per-Core CPU Utilization (`fablab-nnlh` / `onnxruntime`)
+
+| Core | `ocr.gating: on` (%) | `ocr.gating: off` (%) |
+| --- | ---: | ---: |
+| `cpu0` | 81.40% | 83.53% |
+| `cpu1` | 2.41% | 8.24% |
+| `cpu2` | 0.00% | 0.00% |
+| `cpu3` | 1.18% | 3.49% |
+| `cpu4` | 3.49% | 2.33% |
+| `cpu5` | 20.93% | 16.47% |
+| `cpu6` | 1.19% | 1.18% |
+| `cpu7` | 2.35% | 2.35% |
+| `cpu8` | 2.35% | 4.65% |
+| `cpu9` | 3.49% | 3.49% |
+| `cpu10` | 0.00% | 0.00% |
+| `cpu11` | 1.16% | 0.00% |
+| `cpu12` | 1.16% | 1.16% |
+| `cpu13` | 0.00% | 1.15% |
+| `cpu14` | 1.18% | 0.00% |
+| `cpu15` | 0.00% | 0.00% |
+| `cpu16` | 0.00% | 0.00% |
+| `cpu17` | 0.00% | 0.00% |
+| `cpu18` | 1.16% | 0.00% |
+| `cpu19` | 1.16% | 2.30% |
+
+### Host `fablab-nnlh` — Backend `tensorrt-fp16` (`x86_64`)
+
+- **Test Clip**: `bench_clip.mkv` (`/home/fablabnnlh/edgealpr-engine/engine/bench/bench_clip.mkv`)  
+- **Warm-up Excluded**: `5 s` (`untimed_warmup_pass_discarded`)
+
+| Metric | `ocr.gating: on` | `ocr.gating: off` |
+| --- | ---: | ---: |
+| Frames Produced | 300 | 300 |
+| Frames Processed | 300 | 300 |
+| Sustained FPS | 458.26 fps | 454.12 fps |
+| Measured Wall Time | 0.655 s | 0.661 s |
+| End-to-End Latency p50 | 0.356 ms | 0.496 ms |
+| End-to-End Latency p95 | 0.463 ms | 0.664 ms |
+| End-to-End Latency p99 | 1.327 ms | 0.713 ms |
+| Stage 1 Capture (p50 / p95 / p99) | 0.207 / 0.219 / 0.240 ms | 0.211 / 0.223 / 0.240 ms |
+| Stage 2 Inference (p50 / p95 / p99) | 0.077 / 0.137 / 0.178 ms | 0.252 / 0.332 / 0.356 ms |
+| Stage 3 Output (p50 / p95 / p99) | 0.002 / 0.002 / 0.002 ms | 0.003 / 0.006 / 0.007 ms |
+| Process CPU Utilization | 105.40% | 116.15% |
+| Host CPU Utilization (All Cores Avg) | 6.17% | 6.57% |
+| Peak RSS (`VmHWM`) | 687484 kB | 687576 kB |
+| Frame Drops (Pipeline Total) | 0 | 0 |
+| Tracker Capacity Drops | 0 | 0 |
+| Log Queue Drops | 0 | 0 |
+| OCR Calls | 9 | 900 |
+| OCR Calls / Frame | 0.0300 | 3.0000 |
+| Plate Read Accuracy | 3/3 (100.0%) | 1/3 (33.3%) |
+| Valid JSONL Records | 3 | 300 |
+
+#### Per-Core CPU Utilization (`fablab-nnlh` / `tensorrt-fp16`)
+
+| Core | `ocr.gating: on` (%) | `ocr.gating: off` (%) |
+| --- | ---: | ---: |
+| `cpu0` | 69.17% | 64.57% |
+| `cpu1` | 31.82% | 31.75% |
+| `cpu2` | 2.26% | 2.34% |
+| `cpu3` | 2.26% | 0.79% |
+| `cpu4` | 3.73% | 2.33% |
+| `cpu5` | 3.73% | 3.91% |
+| `cpu6` | 0.00% | 1.55% |
+| `cpu7` | 0.75% | 13.28% |
+| `cpu8` | 2.24% | 0.00% |
+| `cpu9` | 0.00% | 0.78% |
+| `cpu10` | 0.75% | 0.78% |
+| `cpu11` | 0.00% | 0.00% |
+| `cpu12` | 1.48% | 1.56% |
+| `cpu13` | 1.49% | 1.55% |
+| `cpu14` | 0.00% | 0.00% |
+| `cpu15` | 0.00% | 0.00% |
+| `cpu16` | 1.48% | 3.10% |
+| `cpu17` | 0.00% | 0.79% |
+| `cpu18` | 2.24% | 3.12% |
+| `cpu19` | 2.24% | 0.78% |
+
+### Host `fablab-nnlh` — Backend `tensorrt-fp32` (`x86_64`)
+
+- **Test Clip**: `bench_clip.mkv` (`/home/fablabnnlh/edgealpr-engine/engine/bench/bench_clip.mkv`)  
+- **Warm-up Excluded**: `5 s` (`untimed_warmup_pass_discarded`)
+
+| Metric | `ocr.gating: on` | `ocr.gating: off` |
+| --- | ---: | ---: |
+| Frames Produced | 300 | 300 |
+| Frames Processed | 300 | 300 |
+| Sustained FPS | 451.62 fps | 454.24 fps |
+| Measured Wall Time | 0.664 s | 0.660 s |
+| End-to-End Latency p50 | 0.364 ms | 0.549 ms |
+| End-to-End Latency p95 | 0.487 ms | 0.680 ms |
+| End-to-End Latency p99 | 1.098 ms | 0.746 ms |
+| Stage 1 Capture (p50 / p95 / p99) | 0.207 / 0.223 / 0.235 ms | 0.207 / 0.219 / 0.235 ms |
+| Stage 2 Inference (p50 / p95 / p99) | 0.077 / 0.145 / 0.178 ms | 0.252 / 0.348 / 0.373 ms |
+| Stage 3 Output (p50 / p95 / p99) | 0.002 / 0.002 / 0.002 ms | 0.005 / 0.006 / 0.016 ms |
+| Process CPU Utilization | 105.65% | 116.83% |
+| Host CPU Utilization (All Cores Avg) | 6.34% | 7.05% |
+| Peak RSS (`VmHWM`) | 687400 kB | 687484 kB |
+| Frame Drops (Pipeline Total) | 0 | 0 |
+| Tracker Capacity Drops | 0 | 0 |
+| Log Queue Drops | 0 | 0 |
+| OCR Calls | 9 | 900 |
+| OCR Calls / Frame | 0.0300 | 3.0000 |
+| Plate Read Accuracy | 3/3 (100.0%) | 1/3 (33.3%) |
+| Valid JSONL Records | 3 | 300 |
+
+#### Per-Core CPU Utilization (`fablab-nnlh` / `tensorrt-fp32`)
+
+| Core | `ocr.gating: on` (%) | `ocr.gating: off` (%) |
+| --- | ---: | ---: |
+| `cpu0` | 57.46% | 62.41% |
+| `cpu1` | 37.88% | 32.33% |
+| `cpu2` | 2.26% | 3.73% |
+| `cpu3` | 0.75% | 2.99% |
+| `cpu4` | 4.48% | 3.01% |
+| `cpu5` | 2.24% | 2.22% |
+| `cpu6` | 0.75% | 1.49% |
+| `cpu7` | 6.72% | 14.81% |
+| `cpu8` | 0.00% | 2.22% |
+| `cpu9` | 1.49% | 1.50% |
+| `cpu10` | 0.00% | 2.21% |
+| `cpu11` | 0.74% | 1.49% |
+| `cpu12` | 0.74% | 0.75% |
+| `cpu13` | 2.24% | 1.49% |
+| `cpu14` | 0.74% | 0.75% |
+| `cpu15` | 0.00% | 0.75% |
+| `cpu16` | 2.99% | 2.24% |
+| `cpu17` | 1.48% | 0.75% |
+| `cpu18` | 0.00% | 2.24% |
+| `cpu19` | 1.50% | 0.76% |
 
 ### Host `pi5-fabcom` — Backend `onnxruntime` (`aarch64`)
 
@@ -172,6 +332,9 @@ python3 ./scripts/render_report.py --results-dir engine/bench/results --suppress
 
 | Host | Run | Recorded Command |
 | --- | --- | --- |
+| `fablab-nnlh` | benchmark (onnxruntime) | `./scripts/bench.sh --config engine/bench/bench_config.json --video engine/bench/bench_clip.mkv --backend onnxruntime --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json` |
+| `fablab-nnlh` | benchmark (tensorrt-fp16) | `./scripts/bench.sh --config engine/configs/tensorrt_fp16_bench.json --video engine/bench/bench_clip.mkv --backend tensorrt-fp16 --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json` |
+| `fablab-nnlh` | benchmark (tensorrt-fp32) | `./scripts/bench.sh --config engine/configs/tensorrt_fp32_bench.json --video engine/bench/bench_clip.mkv --backend tensorrt-fp32 --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json` |
 | `pi5-fabcom` | benchmark (onnxruntime) | `./scripts/bench.sh --config engine/bench/bench_config.json --video engine/bench/bench_clip.mkv --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json` |
 | `pi5-fabcom` | verify (perf) | `./scripts/verify.sh perf --video engine/bench/bench_clip.mkv --duration-sec 5` |
 | `pi5-fabcom` | verify (sanitizers) | `./scripts/verify.sh sanitizers` |

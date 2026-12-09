@@ -10,7 +10,7 @@
 
 namespace edgealpr::inference {
 
-inline constexpr std::string_view kContractVersion = "0.1.0";
+inline constexpr std::string_view kContractVersion = "0.2.0";
 inline constexpr std::size_t kMaxTensorDims = 8;
 inline constexpr std::size_t kMaxOutputTensors = 8;
 
@@ -65,6 +65,7 @@ enum class DataType : std::uint8_t {
 enum class Precision : std::uint8_t {
   kFp32 = 0,
   kInt8,
+  kFp16,
 };
 
 // Fixed-capacity tensor shape; dynamic dimensions are represented as -1.

@@ -112,6 +112,16 @@ class IFrameProcessor {
  public:
   virtual ~IFrameProcessor() = default;
 
+  /// Optional startup hook invoked on Thread 2 (inference) after CPU pinning
+  /// and before Thread 1 (capture) launches. Return false on startup failure.
+  virtual bool on_thread_start(std::string* error_out) {
+    (void)error_out;
+    return true;
+  }
+
+  /// Optional teardown hook invoked on Thread 2 (inference) right before exit.
+  virtual void on_thread_stop() noexcept {}
+
   /// Optional startup hook allowing a processor to borrow preallocated OCR text
   /// buffers from Pipeline's ResultPool for zero-allocation hot-path strings.
   virtual void attach_result_pool(ResultPool* pool) noexcept { (void)pool; }
@@ -218,8 +228,14 @@ class Pipeline {
   [[nodiscard]] const PipelineOptions& options() const noexcept;
 
  private:
+  struct InferenceStartStatus {
+    int pin_rc = 0;
+    bool init_ok = true;
+    std::string init_error{};
+  };
+
   void run_capture(std::promise<int>* pin_promise);
-  void run_inference(std::promise<int>* pin_promise);
+  void run_inference(std::promise<InferenceStartStatus>* start_promise);
   void run_output(std::promise<int>* pin_promise);
 
   void decode_outputs(const inference::TensorViewSet& outputs,

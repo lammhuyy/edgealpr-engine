@@ -130,29 +130,40 @@ void Pipeline::start() {
   }
 
   std::promise<int> p1;
-  std::promise<int> p2;
+  std::promise<InferenceStartStatus> p2;
   std::promise<int> p3;
   std::future<int> f1 = p1.get_future();
-  std::future<int> f2 = p2.get_future();
+  std::future<InferenceStartStatus> f2 = p2.get_future();
   std::future<int> f3 = p3.get_future();
 
-  // Spawn downstream consumers before upstream producer.
+  // Spawn downstream consumers before upstream producer and synchronize T2 startup
+  // (pinning + backend initialization) before launching capture.
   t3_output_ = std::thread(&Pipeline::run_output, this, &p3);
-  t2_inference_ = std::thread(&Pipeline::run_inference, this, &p2);
-  t1_capture_ = std::thread(&Pipeline::run_capture, this, &p1);
-
   const int rc3 = f3.get();
-  const int rc2 = f2.get();
-  const int rc1 = f1.get();
-  if (rc1 != 0 || rc2 != 0 || rc3 != 0) {
+  if (rc3 != 0) {
     stop();
-    if (rc1 != 0) {
-      throw PinningError(describe_pin_error("capture", options_.capture_core, rc1));
-    }
-    if (rc2 != 0) {
-      throw PinningError(describe_pin_error("detector/inference", options_.inference_core, rc2));
-    }
     throw PinningError(describe_pin_error("logger/output", options_.output_core, rc3));
+  }
+
+  t2_inference_ = std::thread(&Pipeline::run_inference, this, &p2);
+  const auto t2_status = f2.get();
+  if (t2_status.pin_rc != 0) {
+    stop();
+    throw PinningError(
+        describe_pin_error("detector/inference", options_.inference_core, t2_status.pin_rc));
+  }
+  if (!t2_status.init_ok) {
+    stop();
+    throw std::runtime_error(t2_status.init_error.empty()
+                                 ? "Inference stage thread startup failed"
+                                 : t2_status.init_error);
+  }
+
+  t1_capture_ = std::thread(&Pipeline::run_capture, this, &p1);
+  const int rc1 = f1.get();
+  if (rc1 != 0) {
+    stop();
+    throw PinningError(describe_pin_error("capture", options_.capture_core, rc1));
   }
   rss_start_bytes_ = read_process_rss_bytes();
   wall_start_ns_ = steady_now_ns();
@@ -261,15 +272,26 @@ void Pipeline::run_capture(std::promise<int>* pin_promise) {
   }
 }
 
-void Pipeline::run_inference(std::promise<int>* pin_promise) {
-  int pin_rc = 0;
+void Pipeline::run_inference(std::promise<InferenceStartStatus>* start_promise) {
+  InferenceStartStatus start_status{};
   if (options_.pin_threads) {
-    pin_rc = pin_current_thread_to_core(options_.inference_core);
+    start_status.pin_rc = pin_current_thread_to_core(options_.inference_core);
   }
-  if (pin_promise != nullptr) {
-    pin_promise->set_value(pin_rc);
+  if (start_status.pin_rc == 0 && processor_ != nullptr) {
+    try {
+      start_status.init_ok = processor_->on_thread_start(&start_status.init_error);
+    } catch (const std::exception& e) {
+      start_status.init_ok = false;
+      start_status.init_error = e.what();
+    } catch (...) {
+      start_status.init_ok = false;
+      start_status.init_error = "Unknown exception in IFrameProcessor::on_thread_start";
+    }
   }
-  if (pin_rc != 0) {
+  if (start_promise != nullptr) {
+    start_promise->set_value(start_status);
+  }
+  if (start_status.pin_rc != 0 || !start_status.init_ok) {
     return;
   }
 
@@ -362,6 +384,10 @@ void Pipeline::run_inference(std::promise<int>* pin_promise) {
         result_pool_.release_packet(std::move(*flush_pkt));
       }
     }
+  }
+
+  if (processor_ != nullptr) {
+    processor_->on_thread_stop();
   }
 }
 

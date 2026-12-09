@@ -49,6 +49,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_config.cpp" AND TARGET edgealpr
   target_compile_definitions(test_config PRIVATE
     EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
   )
+  if(ENABLE_TENSORRT OR EDGEALPR_ENABLE_TENSORRT)
+    target_compile_definitions(test_config PRIVATE EDGEALPR_HAS_TENSORRT=1)
+  endif()
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_jsonl_writer.cpp" AND TARGET edgealpr_io)
@@ -148,6 +151,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_onnxruntime_backend.cpp" AND TA
   endif()
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_tensorrt_backend.cpp" AND TARGET edgealpr_backend_tensorrt)
+  edgealpr_add_gtest(test_tensorrt_backend
+    unit/test_tensorrt_backend.cpp
+    edgealpr_backend_tensorrt
+    edgealpr_model_package
+  )
+  if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+    target_compile_definitions(test_tensorrt_backend PRIVATE
+      EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_preprocess.cpp" AND TARGET edgealpr_vision)
   edgealpr_add_gtest(test_preprocess
     unit/test_preprocess.cpp
@@ -215,6 +231,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/conformance/test_inference_backend_confor
   if(TARGET edgealpr_backend_onnxruntime)
     target_link_libraries(test_inference_backend_conformance PRIVATE edgealpr_backend_onnxruntime)
     target_compile_definitions(test_inference_backend_conformance PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+  endif()
+  if(TARGET edgealpr_backend_tensorrt)
+    target_link_libraries(test_inference_backend_conformance PRIVATE edgealpr_backend_tensorrt)
+    target_compile_definitions(test_inference_backend_conformance PRIVATE EDGEALPR_HAS_TENSORRT=1)
   endif()
   if(EDGEALPR_GOLDEN_FIXTURE_DIR)
     target_compile_definitions(test_inference_backend_conformance PRIVATE
@@ -293,6 +313,39 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_onnxruntime_startup_and_
   target_compile_definitions(test_onnxruntime_startup_and_pipeline PRIVATE
     EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     $<$<CONFIG:Debug>:EDGEALPR_ENABLE_ALLOC_TRAP=1>
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_tensorrt_startup_and_pipeline.cpp"
+   AND TARGET edgealpr_backend_tensorrt
+   AND TARGET edgealpr_vision
+   AND TARGET edgealpr_io)
+  edgealpr_add_gtest(test_tensorrt_startup_and_pipeline
+    integration/test_tensorrt_startup_and_pipeline.cpp
+    edgealpr_core
+    edgealpr_model_package
+    edgealpr_vision
+    edgealpr_backends
+    edgealpr_backend_tensorrt
+    edgealpr_io
+    ${CMAKE_DL_LIBS}
+  )
+  if(TARGET edgealpr_backend_onnxruntime)
+    target_link_libraries(test_tensorrt_startup_and_pipeline PRIVATE edgealpr_backend_onnxruntime)
+    target_compile_definitions(test_tensorrt_startup_and_pipeline PRIVATE EDGEALPR_HAS_ONNXRUNTIME=1)
+  endif()
+  if(EDGEALPR_GOLDEN_FIXTURE_DIR)
+    target_compile_definitions(test_tensorrt_startup_and_pipeline PRIVATE
+      EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"
+    )
+  endif()
+  if(TARGET edgealpr_engine)
+    target_compile_definitions(test_tensorrt_startup_and_pipeline PRIVATE
+      EDGEALPR_ENGINE_BIN="$<TARGET_FILE:edgealpr_engine>"
+    )
+  endif()
+  target_compile_definitions(test_tensorrt_startup_and_pipeline PRIVATE
+    EDGEALPR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
   )
 endif()
 

@@ -26,6 +26,10 @@
 #include "edgealpr/backends/onnxruntime_backend.hpp"
 #endif
 
+#ifdef EDGEALPR_HAS_TENSORRT
+#include "edgealpr/backends/tensorrt_backend.hpp"
+#endif
+
 namespace {
 
 void print_usage() {
@@ -237,6 +241,116 @@ bool write_metrics_json(const std::string& out_path,
   }
 }
 
+#ifdef EDGEALPR_HAS_TENSORRT
+class DeferredTensorRtStage final : public edgealpr::core::IFrameProcessor {
+ public:
+  DeferredTensorRtStage(edgealpr::model_package::PackageModelEntry det_entry,
+                        edgealpr::model_package::PackageModelEntry ocr_entry,
+                        edgealpr::inference::Precision precision,
+                        edgealpr::backends::TensorRtBackendConfig trt_cfg,
+                        edgealpr::vision::AlprInferenceStageConfig stage_cfg)
+      : det_entry_(std::move(det_entry)),
+        ocr_entry_(std::move(ocr_entry)),
+        precision_(precision),
+        trt_cfg_(std::move(trt_cfg)),
+        stage_cfg_(stage_cfg) {}
+
+  void attach_result_pool(edgealpr::core::ResultPool* pool) noexcept override {
+    result_pool_ = pool;
+    if (stage_ != nullptr) {
+      stage_->attach_result_pool(pool);
+    }
+  }
+
+  bool on_thread_start(std::string* error_out) override {
+    auto det_backend = std::make_unique<edgealpr::backends::TensorRtBackend>(trt_cfg_);
+    auto det_spec = edgealpr::model_package::to_model_spec(det_entry_);
+    det_spec.precision = precision_;
+    det_spec.cache_dir = trt_cfg_.cache_dir;
+    const auto det_st = det_backend->load(det_spec);
+    if (!det_st.ok()) {
+      if (error_out != nullptr) {
+        *error_out = "Detector TensorRT load error: " + det_st.message;
+      }
+      return false;
+    }
+
+    auto ocr_backend = std::make_unique<edgealpr::backends::TensorRtBackend>(trt_cfg_);
+    auto ocr_spec = edgealpr::model_package::to_model_spec(ocr_entry_);
+    ocr_spec.precision = precision_;
+    ocr_spec.cache_dir = trt_cfg_.cache_dir;
+    const auto ocr_st = ocr_backend->load(ocr_spec);
+    if (!ocr_st.ok()) {
+      if (error_out != nullptr) {
+        *error_out = "OCR TensorRT load error: " + ocr_st.message;
+      }
+      return false;
+    }
+
+    std::cerr << "[TensorRT] detector gpu=" << trt_cfg_.gpu_index
+              << " cache_hit=" << (det_backend->loaded_from_cache() ? "true" : "false")
+              << " load_ms=" << det_backend->last_load_ms() << " | ocr gpu=" << trt_cfg_.gpu_index
+              << " cache_hit=" << (ocr_backend->loaded_from_cache() ? "true" : "false")
+              << " load_ms=" << ocr_backend->last_load_ms() << '\n';
+
+    auto stage = std::make_unique<edgealpr::vision::AlprInferenceStage>();
+    if (!stage->initialize(det_entry_, std::move(det_backend),
+                           ocr_entry_, std::move(ocr_backend),
+                           stage_cfg_, error_out)) {
+      return false;
+    }
+    stage->attach_result_pool(result_pool_);
+    stage_ = std::move(stage);
+    return true;
+  }
+
+  void on_thread_stop() noexcept override {
+    if (stage_ != nullptr) {
+      final_stats_ = stage_->stage_stats();
+      stage_.reset();
+    }
+  }
+
+  bool process(const edgealpr::pipeline::Frame& frame,
+               edgealpr::pipeline::DetectionResult& out) noexcept override {
+    return stage_ != nullptr && stage_->process(frame, out);
+  }
+
+  bool process(const edgealpr::pipeline::Frame& frame,
+               edgealpr::pipeline::DetectionResult& out,
+               std::vector<edgealpr::core::FinalizedTrackRecord>& finalized_out) noexcept override {
+    if (stage_ == nullptr) {
+      finalized_out.clear();
+      return false;
+    }
+    return stage_->process(frame, out, finalized_out);
+  }
+
+  void flush_finalized(
+      std::vector<edgealpr::core::FinalizedTrackRecord>& finalized_out) noexcept override {
+    if (stage_ != nullptr) {
+      stage_->flush_finalized(finalized_out);
+    } else {
+      finalized_out.clear();
+    }
+  }
+
+  [[nodiscard]] edgealpr::core::InferenceStageStats stage_stats() const noexcept override {
+    return stage_ != nullptr ? stage_->stage_stats() : final_stats_;
+  }
+
+ private:
+  edgealpr::model_package::PackageModelEntry det_entry_;
+  edgealpr::model_package::PackageModelEntry ocr_entry_;
+  edgealpr::inference::Precision precision_;
+  edgealpr::backends::TensorRtBackendConfig trt_cfg_;
+  edgealpr::vision::AlprInferenceStageConfig stage_cfg_;
+  edgealpr::core::ResultPool* result_pool_ = nullptr;
+  std::unique_ptr<edgealpr::vision::AlprInferenceStage> stage_{};
+  edgealpr::core::InferenceStageStats final_stats_{};
+};
+#endif
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -323,7 +437,7 @@ int main(int argc, char* argv[]) {
   }
 
   std::unique_ptr<edgealpr::backends::FakeBackend> fake_backend;
-  std::unique_ptr<edgealpr::vision::AlprInferenceStage> ort_stage;
+  std::unique_ptr<edgealpr::core::IFrameProcessor> alpr_processor;
 
   if (cfg.backend.type == "fake") {
     edgealpr::backends::FakeBackendConfig backend_cfg{};
@@ -386,7 +500,7 @@ int main(int argc, char* argv[]) {
       return 2;
     }
 
-    ort_stage = std::make_unique<edgealpr::vision::AlprInferenceStage>();
+    auto ort_stage = std::make_unique<edgealpr::vision::AlprInferenceStage>();
     edgealpr::vision::AlprInferenceStageConfig stage_cfg{};
     stage_cfg.max_src_width = opts.width;
     stage_cfg.max_src_height = opts.height;
@@ -405,6 +519,54 @@ int main(int argc, char* argv[]) {
       std::cerr << "Inference stage initialization error: " << stage_err << '\n';
       return 2;
     }
+    alpr_processor = std::move(ort_stage);
+    opts.model_package_version = pkg.manifest.package_version;
+#endif
+  } else if (cfg.backend.type == "tensorrt") {
+#ifndef EDGEALPR_HAS_TENSORRT
+    std::cerr << "Backend error: config selects backend.type='tensorrt' "
+                 "but TensorRT support was not compiled in\n";
+    return 2;
+#else
+    const auto pkg_res = edgealpr::model_package::load_model_package(cfg.model_package_path, true);
+    if (!pkg_res.ok() || !pkg_res.package.has_value()) {
+      std::cerr << "Model package error: " << pkg_res.status.message << '\n';
+      return 2;
+    }
+    const auto& pkg = *pkg_res.package;
+    const auto* det_entry = edgealpr::model_package::find_model_entry(
+        pkg, edgealpr::model_package::ModelRole::kDetector, edgealpr::inference::Precision::kFp32);
+    if (det_entry == nullptr) {
+      std::cerr << "Model package error: missing fp32 detector ONNX entry for TensorRT build\n";
+      return 2;
+    }
+    const auto* ocr_entry = edgealpr::model_package::find_model_entry(
+        pkg, edgealpr::model_package::ModelRole::kOcr, edgealpr::inference::Precision::kFp32);
+    if (ocr_entry == nullptr) {
+      std::cerr << "Model package error: missing fp32 ocr ONNX entry for TensorRT build\n";
+      return 2;
+    }
+
+    edgealpr::backends::TensorRtBackendConfig trt_cfg{};
+    trt_cfg.gpu_index = static_cast<int>(cfg.backend.gpu_index);
+    trt_cfg.fixed_dynamic_batch = 1;
+    if (cfg.backend.tensorrt_cache_dir.has_value()) {
+      trt_cfg.cache_dir = *cfg.backend.tensorrt_cache_dir;
+    }
+
+    edgealpr::vision::AlprInferenceStageConfig stage_cfg{};
+    stage_cfg.max_src_width = opts.width;
+    stage_cfg.max_src_height = opts.height;
+    stage_cfg.ocr_conf_threshold = static_cast<float>(cfg.thresholds.ocr_conf);
+    stage_cfg.ocr_gating_enabled = cfg.ocr.gating_enabled;
+    stage_cfg.ocr_max_retries = cfg.ocr.max_retries;
+    stage_cfg.tracker.max_tracks = cfg.tracker.max_tracks;
+    stage_cfg.tracker.min_confirm_frames = cfg.tracker.min_confirm_frames;
+    stage_cfg.tracker.max_missed_frames = cfg.tracker.max_missed_frames;
+    stage_cfg.tracker.iou_threshold = static_cast<float>(cfg.tracker.iou_threshold);
+
+    alpr_processor = std::make_unique<DeferredTensorRtStage>(
+        *det_entry, *ocr_entry, cfg.backend.precision, std::move(trt_cfg), stage_cfg);
     opts.model_package_version = pkg.manifest.package_version;
 #endif
   } else {
@@ -420,7 +582,9 @@ int main(int argc, char* argv[]) {
         static_cast<std::uint64_t>(cfg.logging.max_file_size_mb) * 1024ULL * 1024ULL;
     lw_cfg.file.max_rotated_files = cfg.logging.max_rotated_files;
     lw_cfg.queue_capacity = cfg.logging.queue_capacity;
-    lw_cfg.gated_mode = (cfg.backend.type == "onnxruntime") && cfg.ocr.gating_enabled;
+    lw_cfg.gated_mode =
+        (cfg.backend.type == "onnxruntime" || cfg.backend.type == "tensorrt") &&
+        cfg.ocr.gating_enabled;
     lw_cfg.pin_thread = true;
     lw_cfg.log_writer_core = opts.log_writer_core;
     lw_cfg.model_package_version = opts.model_package_version;
@@ -453,9 +617,9 @@ int main(int argc, char* argv[]) {
 
   std::unique_ptr<edgealpr::core::Pipeline> pipeline;
   try {
-    if (ort_stage != nullptr) {
+    if (alpr_processor != nullptr) {
       pipeline = std::make_unique<edgealpr::core::Pipeline>(
-          opts, std::move(source_res.source), std::move(ort_stage), std::move(sink));
+          opts, std::move(source_res.source), std::move(alpr_processor), std::move(sink));
     } else {
       pipeline = std::make_unique<edgealpr::core::Pipeline>(
           opts, std::move(source_res.source), std::move(fake_backend), std::move(sink));

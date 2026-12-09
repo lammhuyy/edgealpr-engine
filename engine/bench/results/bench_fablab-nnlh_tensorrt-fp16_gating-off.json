@@ -1,0 +1,184 @@
+{
+  "schema_type": "benchmark_run",
+  "schema_version": "1.0.0",
+  "host_name": "fablab-nnlh",
+  "cpu_arch": "x86_64",
+  "backend": "tensorrt-fp16",
+  "gating_mode": "off",
+  "timestamp_utc": "2026-12-09T10:00:31Z",
+  "reproduction_command": "./scripts/bench.sh --config engine/configs/tensorrt_fp16_bench.json --video engine/bench/bench_clip.mkv --backend tensorrt-fp16 --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json",
+  "hardware": {
+    "cpu_model": "Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz",
+    "cpu_cores": 20,
+    "ram_mb": 31878
+  },
+  "software": {
+    "os": "Ubuntu 26.04.1 LTS",
+    "kernel": "7.0.0-48-generic",
+    "compiler": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "onnxruntime_version": "onnxruntime-linux-x64-1.23.2",
+    "gstreamer_version": "1.28.2",
+    "git_commit": "40855a7"
+  },
+  "clip": {
+    "path": "/home/fablabnnlh/edgealpr-engine/engine/bench/bench_clip.mkv",
+    "name": "bench_clip.mkv",
+    "ground_truth_path": "/home/fablabnnlh/edgealpr-engine/engine/bench/ground_truth.json"
+  },
+  "warmup": {
+    "warmup_sec": 5,
+    "method": "untimed_warmup_pass_discarded"
+  },
+  "metrics": {
+    "frames_produced": 300,
+    "frames_processed": 300,
+    "sustained_fps": 454.12,
+    "wall_time_sec": 0.6606,
+    "cpu_time_sec": 0.7673,
+    "process_cpu_pct": 116.15,
+    "host_cpu_total_pct": 6.57,
+    "cpu_per_core_pct": [
+      {
+        "core": 0,
+        "util_pct": 64.57
+      },
+      {
+        "core": 1,
+        "util_pct": 31.75
+      },
+      {
+        "core": 2,
+        "util_pct": 2.34
+      },
+      {
+        "core": 3,
+        "util_pct": 0.79
+      },
+      {
+        "core": 4,
+        "util_pct": 2.33
+      },
+      {
+        "core": 5,
+        "util_pct": 3.91
+      },
+      {
+        "core": 6,
+        "util_pct": 1.55
+      },
+      {
+        "core": 7,
+        "util_pct": 13.28
+      },
+      {
+        "core": 8,
+        "util_pct": 0.0
+      },
+      {
+        "core": 9,
+        "util_pct": 0.78
+      },
+      {
+        "core": 10,
+        "util_pct": 0.78
+      },
+      {
+        "core": 11,
+        "util_pct": 0.0
+      },
+      {
+        "core": 12,
+        "util_pct": 1.56
+      },
+      {
+        "core": 13,
+        "util_pct": 1.55
+      },
+      {
+        "core": 14,
+        "util_pct": 0.0
+      },
+      {
+        "core": 15,
+        "util_pct": 0.0
+      },
+      {
+        "core": 16,
+        "util_pct": 3.1
+      },
+      {
+        "core": 17,
+        "util_pct": 0.79
+      },
+      {
+        "core": 18,
+        "util_pct": 3.12
+      },
+      {
+        "core": 19,
+        "util_pct": 0.78
+      }
+    ],
+    "peak_rss_kb": 687576,
+    "peak_rss_source": "proc_status_vmhwm",
+    "latency_ms": {
+      "end_to_end": {
+        "count": 300,
+        "min": 0.4674,
+        "p50": 0.4956,
+        "p95": 0.6636,
+        "p99": 0.7127,
+        "max": 1.2413
+      },
+      "stage1_capture": {
+        "count": 300,
+        "min": 0.2006,
+        "p50": 0.2109,
+        "p95": 0.2232,
+        "p99": 0.2396,
+        "max": 0.2487
+      },
+      "stage2_inference": {
+        "count": 300,
+        "min": 0.2359,
+        "p50": 0.2519,
+        "p95": 0.3318,
+        "p99": 0.3564,
+        "max": 0.4101
+      },
+      "stage3_output": {
+        "count": 300,
+        "min": 0.0019,
+        "p50": 0.0026,
+        "p95": 0.0056,
+        "p99": 0.0067,
+        "max": 0.0159
+      }
+    },
+    "drops": {
+      "total": 0,
+      "pool_exhausted": 0,
+      "q1_overflow": 0,
+      "infer_error": 0,
+      "q2_overflow": 0,
+      "output_error": 0,
+      "shutdown": 0,
+      "tracks_capacity": 0,
+      "log_queue": 0
+    },
+    "ocr": {
+      "calls": 900,
+      "frames_processed": 300,
+      "calls_per_frame": 3.0
+    },
+    "accuracy": {
+      "matched": 1,
+      "total": 3,
+      "rate": 0.3333,
+      "observed_plates": [
+        "75"
+      ]
+    },
+    "jsonl_valid_lines": 300
+  }
+}

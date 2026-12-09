@@ -55,6 +55,7 @@ struct CameraConfig {
 struct BackendConfig {
   std::string type{};
   inference::Precision precision = inference::Precision::kFp32;
+  std::uint32_t gpu_index = 0;
   std::optional<std::uint32_t> device_id{};
   std::optional<std::string> tensorrt_cache_dir{};
 };
@@ -118,7 +119,7 @@ struct ConfigLoadResult {
   std::string error{};
 };
 
-/// Parses and validates JSON text against Contract D runtime_config.schema.json (0.2.0 / 0.1.0).
+/// Parses and validates JSON text against Contract D runtime_config.schema.json (0.4.0 / 0.3.0 / 0.2.0 / 0.1.0).
 [[nodiscard]] ConfigLoadResult load_runtime_config_from_string(
     const std::string& json_text,
     std::uint32_t q1_capacity = 4);

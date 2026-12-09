@@ -132,3 +132,24 @@
 - **Rationale**: Zero changes to `scripts/render_report.py` guarantees full compatibility with Feature 005's drop-in JSON reporting contract.
 - **Alternatives Considered**:
   - *Adding a GPU-specific schema type in `render_report.py`*: Rejected because the prompt explicitly requires comparison JSONs in the existing format so they appear in the benchmark report without code changes.
+
+---
+
+## Recorded Workstation Verification Results (`2026-12-09`)
+
+- **Host & Hardware**: `fablab-nnlh`, `x86_64` (`Intel Core i9-10900X`, 20 logical cores, 31878 MB RAM), `2× NVIDIA Corporation TU104GL [Quadro RTX 5000]` (Turing, Compute Capability `7.5`).
+- **Installed Stack**:
+  - NVIDIA Driver: `595.112.07` (`nvidia-driver-595-open`, `nvidia-smi` verified after reboot)
+  - CUDA Toolkit: `12.4.131` (`V12.4.131`, `CMAKE_CUDA_ARCHITECTURES=75`)
+  - TensorRT SDK: `10.16.1.11` (`NV_TENSORRT_MAJOR=10, MINOR=16, PATCH=1, BUILD=11`, `.sdk/tensorrt-x64`)
+  - GStreamer: `1.28.2`, Compiler: `g++ 15.2.0`, CMake: `4.2.3`
+- **Cold vs. Warm Engine Cache Startup (`release-trt-gst`, golden detector + OCR)**:
+  - **FP32**: Cold `2344.46 ms + 463.63 ms = 2808.09 ms` -> Warm cache hit `296.86 ms + 4.33 ms = 301.19 ms` (~9.3× faster)
+  - **FP16**: Cold `6546.50 ms + 1587.60 ms = 8134.10 ms` -> Warm cache hit `280.25 ms + 4.20 ms = 284.45 ms` (~28.6× faster)
+- **Conformance & Test Suites**:
+  - `./engine/scripts/test.sh debug-trt` (`ENABLE_TENSORRT=ON`): **131 / 131** passed (including `TensorRtBackendFp32` at `atol=1e-4, rtol=1e-3` and `TensorRtBackendFp16` at `atol=1e-2, rtol=1e-2`, zero `NaN`/`Inf`, zero hot-path wrapper allocations).
+- **Workstation Comparison Benchmarks (`engine/bench/bench_clip.mkv`, `--warmup-sec 5`, `ocr.gating: on` vs `off`)**:
+  - `onnxruntime` (CPU, 1 thread): `on` `457.04 FPS`, `e2e p50/p95/p99 = 0.3564 / 0.4383 / 0.4792 ms`, `stage2 p50 = 0.0497 ms`, `ocr = 9/300`, plates `["2053", "6757", "75"]` (`100%`); `off` `453.65 FPS`, `e2e p50 = 0.4219 ms`, `stage2 p50 = 0.1331 ms`, `ocr = 900/300`, plates `["75"]`.
+  - `tensorrt-fp32` (GPU 0): `on` `451.62 FPS`, `e2e p50/p95/p99 = 0.3645 / 0.4874 / 1.0977 ms`, `stage2 p50 = 0.0768 ms`, `ocr = 9/300`, plates `["2053", "6757", "75"]` (`100%`); `off` `454.24 FPS`, `e2e p50 = 0.5489 ms`, `stage2 p50 = 0.2519 ms`, `ocr = 900/300`, plates `["75"]`.
+  - `tensorrt-fp16` (GPU 0): `on` `458.26 FPS`, `e2e p50/p95/p99 = 0.3564 / 0.4628 / 1.3271 ms`, `stage2 p50 = 0.0768 ms`, `ocr = 9/300`, plates `["2053", "6757", "75"]` (`100%`); `off` `454.12 FPS`, `e2e p50 = 0.4956 ms`, `stage2 p50 = 0.2519 ms`, `ocr = 900/300`, plates `["75"]`.
+  - **Plate-Read Parity**: **100% identical** plate reads (`["2053", "6757", "75"]` gated, `["75"]` ungated) across `onnxruntime`, `tensorrt-fp32`, and `tensorrt-fp16`. (Note: because the golden fixture models are tiny `16×16` / `8×16` test graphs, end-to-end throughput on `bench_clip.mkv` is bounded by GStreamer file decode and host-to-GPU PCIe transfer overhead rather than compute.)

@@ -487,7 +487,7 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
     const Json& be = root.at("backend");
     static const std::set<std::string> kBeReq = {"type", "precision"};
     static const std::set<std::string> kBeAllowed = {
-        "type", "precision", "device_id", "tensorrt_cache_dir",
+        "type", "precision", "gpu_index", "device_id", "tensorrt_cache_dir",
     };
     if (!check_object_keys(be, "backend", kBeReq, kBeAllowed, err)) {
       return fail(err);
@@ -500,7 +500,10 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
       return fail("Invalid backend.type '" + cfg.backend.type + "'");
     }
     if (cfg.backend.type == "tensorrt") {
-      return fail("Unsupported backend.type 'tensorrt' (TensorRT is out of scope)");
+#ifndef EDGEALPR_HAS_TENSORRT
+      return fail("Unsupported backend.type 'tensorrt': TensorRT support was not compiled in "
+                  "(rebuild with -DENABLE_TENSORRT=ON)");
+#endif
     }
     std::string prec_str;
     if (!get_non_empty_string(be.at("precision"), "backend.precision", prec_str, err)) {
@@ -508,10 +511,39 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
     }
     if (prec_str == "fp32") {
       cfg.backend.precision = inference::Precision::kFp32;
+    } else if (prec_str == "fp16") {
+      cfg.backend.precision = inference::Precision::kFp16;
     } else if (prec_str == "int8") {
       cfg.backend.precision = inference::Precision::kInt8;
+    } else if (prec_str == "bf16" || prec_str == "fp8") {
+      return fail("Unsupported backend.precision '" + prec_str +
+                  "' (BF16 and FP8 are not offered on the target GPU)");
     } else {
-      return fail("Invalid backend.precision '" + prec_str + "' (expected fp32 or int8)");
+      return fail("Invalid backend.precision '" + prec_str +
+                  "' (expected fp32, fp16, or int8)");
+    }
+
+    if (cfg.backend.type == "tensorrt" &&
+        cfg.backend.precision == inference::Precision::kInt8) {
+      return fail("Unsupported backend.precision 'int8' for backend.type 'tensorrt' "
+                  "(INT8 is out of scope; supported: fp32, fp16)");
+    }
+    if ((cfg.backend.type == "onnxruntime" || cfg.backend.type == "fake") &&
+        cfg.backend.precision == inference::Precision::kFp16) {
+      return fail("Unsupported backend.precision 'fp16' for backend.type '" + cfg.backend.type +
+                  "' (expected fp32 or int8)");
+    }
+
+    cfg.backend.gpu_index = 0u;
+    bool has_gpu_index = false;
+    if (be.contains("gpu_index")) {
+      std::uint32_t gpu_idx = 0;
+      if (!get_u32_bounded(be.at("gpu_index"), "backend.gpu_index", 0,
+                           std::numeric_limits<std::uint32_t>::max(), gpu_idx, err)) {
+        return fail(err);
+      }
+      cfg.backend.gpu_index = gpu_idx;
+      has_gpu_index = true;
     }
     if (be.contains("device_id")) {
       std::uint32_t dev = 0;
@@ -520,6 +552,12 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
         return fail(err);
       }
       cfg.backend.device_id = dev;
+      if (has_gpu_index && dev != cfg.backend.gpu_index) {
+        return fail("Conflicting backend.gpu_index and legacy backend.device_id");
+      }
+      if (!has_gpu_index) {
+        cfg.backend.gpu_index = dev;
+      }
     }
     if (be.contains("tensorrt_cache_dir")) {
       std::string dir;
@@ -677,6 +715,43 @@ ConfigLoadResult load_runtime_config_from_string(const std::string& json_text,
   if (!get_non_empty_string(root.at("model_package_path"), "model_package_path",
                             cfg.model_package_path, err)) {
     return fail(err);
+  }
+
+  // Reject backend.tensorrt_cache_dir inside model_package_path (engine caches
+  // must never live inside an immutable model package directory).
+  if (cfg.backend.tensorrt_cache_dir.has_value()) {
+    std::error_code ec;
+    auto normalize_path = [&](const std::string& raw) {
+      std::filesystem::path p(raw);
+      std::filesystem::path abs_p = std::filesystem::absolute(p, ec);
+      if (ec) {
+        abs_p = p;
+      }
+      std::filesystem::path canon = std::filesystem::weakly_canonical(abs_p, ec);
+      if (ec) {
+        canon = abs_p.lexically_normal();
+      }
+      std::string s = canon.string();
+      while (s.size() > 1u && s.back() == '/') {
+        s.pop_back();
+      }
+      return std::filesystem::path(s);
+    };
+    const std::filesystem::path pkg_norm = normalize_path(cfg.model_package_path);
+    const std::filesystem::path cache_norm = normalize_path(*cfg.backend.tensorrt_cache_dir);
+    auto pkg_it = pkg_norm.begin();
+    auto cache_it = cache_norm.begin();
+    bool inside = true;
+    for (; pkg_it != pkg_norm.end(); ++pkg_it, ++cache_it) {
+      if (cache_it == cache_norm.end() || *pkg_it != *cache_it) {
+        inside = false;
+        break;
+      }
+    }
+    if (inside) {
+      return fail("backend.tensorrt_cache_dir must not be inside model_package_path "
+                  "(engine files must never be stored in a model package)");
+    }
   }
 
   // 7. logging

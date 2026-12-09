@@ -11,6 +11,7 @@ C++17 real-time license-plate recognition inference engine targeting Linux `x86_
 | `edgealpr_vision` | `include/edgealpr/vision/`, `src/vision/` | Manifest-driven zero-allocation `Preprocessor` (`letterbox`/`stretch`, `RGB`/`BGR`, `NCHW`/`NHWC`, `mean/std` & `scale`), `DetectorPostprocessor` (score semantics, host greedy NMS when `!nms_applied`, inverse transform), `OcrPostprocessor` (`ctc_greedy`), and `AlprInferenceStage`. |
 | `edgealpr_backends` | `include/edgealpr/backends/fake_backend.hpp`, `src/backends/` | Contract B (`inference-backend` `0.1.0`) `FakeBackend` for deterministic canned sequences and fault injection. |
 | `edgealpr_backend_onnxruntime` | `include/edgealpr/backends/onnxruntime_backend.hpp`, `src/backends/onnxruntime/` | Optional (`EDGEALPR_ENABLE_ONNXRUNTIME=ON`) Pimpl `OnnxRuntimeBackend` with startup ONNX graph I/O inspection, preallocated 64-byte-aligned I/O buffers, pre-bound `Ort::IoBinding` slots, and configurable CPU `intra_op_threads`. |
+| `edgealpr_backend_tensorrt` | `include/edgealpr/backends/tensorrt_backend.hpp`, `src/backends/tensorrt/` | Optional (`ENABLE_TENSORRT=ON`, default `OFF`) Pimpl `TensorRtBackend` for Turing SM 7.5+ (`CMAKE_CUDA_ARCHITECTURES=75`) supporting FP32 and FP16, `backend.gpu_index` selection on T2, single static optimization profile, pinned/device preallocation, and keyed atomic local `.engine` cache. |
 | `edgealpr_io` | `include/edgealpr/io/`, `src/io/` | Contract D (`0.1.0`) `RuntimeConfig` loader, synthetic frame source, JSONL writer, and `SIGINT` handler. |
 | `edgealpr_engine` | `src/main.cpp` | CLI entry point wiring startup validation, selected backend, and 3-thread pipeline. |
 
@@ -60,6 +61,18 @@ EDGEALPR_GOLDEN_FIXTURE_DIR=/home/fablabnnlh/edgealpr-engine/.sdk/golden-pkg \
 ```
 
 *(If switching `ONNXRUNTIME_ROOT` on an existing build directory, pass `-U ONNXRUNTIME_INCLUDE_DIR -U ONNXRUNTIME_LIBRARY` to `cmake --preset`.)*
+
+### B2. `x86_64` with TensorRT GPU Enabled (`debug-trt` / `release-trt-gst`)
+
+Requires CUDA Toolkit 12.x (`nvcc` / `CUDAToolkit`) and TensorRT 10.x (e.g. `.sdk/tensorrt-x64` or system install). `ENABLE_TENSORRT` defaults to `OFF` so all CPU-only builds/tests succeed with no GPU toolkit installed.
+
+```bash
+cd /home/fablabnnlh/edgealpr-engine
+./engine/scripts/test.sh debug-trt
+```
+
+- Runtime config selects `backend.type: "tensorrt"` (rejected loudly at startup when compiled with `ENABLE_TENSORRT=OFF`), `backend.precision: "fp32"` (default) or `"fp16"` (`bf16`, `fp8`, and `int8` are rejected), `backend.gpu_index` (default `0`), and `backend.tensorrt_cache_dir` (must reside outside `model_package_path`).
+- Conformance suite checks TensorRT FP32 against golden tolerance (`atol = 1e-4, rtol = 1e-3`) and TensorRT FP16 against the documented Turing SM 7.5 tolerance (`atol = 1e-2, rtol = 1e-2`).
 
 ### C. Sanitizers & Valgrind
 

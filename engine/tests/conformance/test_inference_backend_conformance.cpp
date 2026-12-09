@@ -22,6 +22,10 @@
 #include "edgealpr/backends/onnxruntime_backend.hpp"
 #endif
 
+#ifdef EDGEALPR_HAS_TENSORRT
+#include "edgealpr/backends/tensorrt_backend.hpp"
+#endif
+
 #if defined(EDGEALPR_ENABLE_ALLOC_TRAP) && !defined(__SANITIZE_ADDRESS__) && \
     !defined(__SANITIZE_THREAD__)
 #define EDGEALPR_ACTIVE_ALLOC_TRAP 1
@@ -49,16 +53,20 @@ void* operator new(std::size_t size) {
       in_trap = true;
       void* frames[12]{};
       const int n = ::backtrace(frames, 12);
-      bool from_ort = false;
+      bool from_vendor_rt = false;
       for (int i = 1; i < n; ++i) {
         Dl_info info{};
         if (::dladdr(frames[i], &info) != 0 && info.dli_fname != nullptr &&
-            std::strstr(info.dli_fname, "libonnxruntime") != nullptr) {
-          from_ort = true;
+            (std::strstr(info.dli_fname, "libonnxruntime") != nullptr ||
+             std::strstr(info.dli_fname, "libnvinfer") != nullptr ||
+             std::strstr(info.dli_fname, "libnvonnxparser") != nullptr ||
+             std::strstr(info.dli_fname, "libcudart") != nullptr ||
+             std::strstr(info.dli_fname, "libcuda") != nullptr)) {
+          from_vendor_rt = true;
           break;
         }
       }
-      if (from_ort) {
+      if (from_vendor_rt) {
         g_ort_internal_allocs.fetch_add(1, std::memory_order_relaxed);
       } else {
         g_hot_allocs.fetch_add(1, std::memory_order_relaxed);
@@ -254,6 +262,41 @@ std::vector<BackendConformanceParam> build_conformance_params() {
     return true;
   };
   params.push_back(std::move(ort));
+#endif
+
+#ifdef EDGEALPR_HAS_TENSORRT
+  auto add_trt_param = [&](const std::string& label, inference::Precision prec) {
+    BackendConformanceParam trt{};
+    trt.name = label;
+    trt.is_real_backend = true;
+    trt.create = []() {
+      TensorRtBackendConfig cfg{};
+      cfg.gpu_index = 0;
+      cfg.cache_dir = "/tmp/edgealpr_conformance_trt_cache";
+      return std::make_unique<TensorRtBackend>(cfg);
+    };
+    trt.make_valid_spec = [prec](inference::ModelSpec& out_spec) {
+      const std::string dir = resolve_golden_fixture_dir();
+      if (dir.empty() || !std::filesystem::exists(dir)) {
+        return false;
+      }
+      const auto pkg_res = model_package::load_model_package(dir, true);
+      if (!pkg_res.ok()) {
+        return false;
+      }
+      const auto* det = model_package::find_model_entry(
+          *pkg_res.package, model_package::ModelRole::kDetector, inference::Precision::kFp32);
+      if (det == nullptr) {
+        return false;
+      }
+      out_spec = model_package::to_model_spec(*det);
+      out_spec.precision = prec;
+      return true;
+    };
+    params.push_back(std::move(trt));
+  };
+  add_trt_param("TensorRtBackendFp32", inference::Precision::kFp32);
+  add_trt_param("TensorRtBackendFp16", inference::Precision::kFp16);
 #endif
 
   return params;
@@ -564,10 +607,65 @@ TEST(FakeBackendSpecificTest, Conf06DynamicInputShapeValidatesConcreteByteSize) 
   EXPECT_TRUE(backend.infer(good_size).ok());
 }
 
+#if defined(EDGEALPR_HAS_ONNXRUNTIME) || defined(EDGEALPR_HAS_TENSORRT)
+
+// Documented Turing (SM 7.5, RTX 5000) FP16 tensor-core tolerance when comparing
+// against FP32 golden outputs (looser than FP32 atol=1e-4, rtol=1e-3).
+inline constexpr edgealpr::testing::GoldenTolerance kDefaultTuringFp16Tolerance{1e-2, 1e-2};
+
+struct RealBackendGoldenParam {
+  std::string name{};
+  inference::Precision precision = inference::Precision::kFp32;
+  bool run_int8_cases = false;
+  std::function<std::unique_ptr<inference::IInferenceBackend>(std::int64_t fixed_batch)> create{};
+};
+
+void PrintTo(const RealBackendGoldenParam& param, std::ostream* os) {
+  *os << param.name;
+}
+
+std::vector<RealBackendGoldenParam> build_real_golden_params() {
+  std::vector<RealBackendGoldenParam> params;
 #ifdef EDGEALPR_HAS_ONNXRUNTIME
+  RealBackendGoldenParam ort{};
+  ort.name = "OnnxRuntimeBackend";
+  ort.precision = inference::Precision::kFp32;
+  ort.run_int8_cases = true;
+  ort.create = [](std::int64_t fixed_batch) {
+    OnnxRuntimeBackendConfig cfg{};
+    cfg.intra_op_threads = 1;
+    cfg.max_dynamic_batch = static_cast<std::size_t>(std::max<std::int64_t>(8, fixed_batch));
+    return std::make_unique<OnnxRuntimeBackend>(cfg);
+  };
+  params.push_back(std::move(ort));
+#endif
+#ifdef EDGEALPR_HAS_TENSORRT
+  auto add_trt_golden = [&](const std::string& name, inference::Precision prec) {
+    RealBackendGoldenParam p{};
+    p.name = name;
+    p.precision = prec;
+    p.run_int8_cases = false;
+    p.create = [](std::int64_t fixed_batch) {
+      TensorRtBackendConfig cfg{};
+      cfg.gpu_index = 0;
+      cfg.cache_dir = "/tmp/edgealpr_conformance_trt_cache";
+      cfg.fixed_dynamic_batch = std::max<std::int64_t>(1, fixed_batch);
+      return std::make_unique<TensorRtBackend>(cfg);
+    };
+    params.push_back(std::move(p));
+  };
+  add_trt_golden("TensorRtBackendFp32", inference::Precision::kFp32);
+  add_trt_golden("TensorRtBackendFp16", inference::Precision::kFp16);
+#endif
+  return params;
+}
+
+class RealBackendGoldenConformanceTest
+    : public ::testing::TestWithParam<RealBackendGoldenParam> {};
 
 // CONF-02, CONF-03, CONF-04: Negative startup validation against real ONNX models.
-TEST(OnnxRuntimeGoldenConformanceTest, Conf02To04StartupValidationRejectsMissingTamperedAndMismatched) {
+TEST_P(RealBackendGoldenConformanceTest,
+       Conf02To04StartupValidationRejectsMissingTamperedAndMismatched) {
   const std::string dir = resolve_golden_fixture_dir();
   if (dir.empty() || !std::filesystem::exists(dir)) {
     if (allow_missing_golden_fixture()) {
@@ -585,50 +683,56 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf02To04StartupValidationRejectsMissing
       *pkg_res.package, model_package::ModelRole::kDetector, inference::Precision::kFp32);
   ASSERT_NE(det, nullptr);
 
+  auto make_spec = [&]() {
+    auto s = model_package::to_model_spec(*det);
+    s.precision = GetParam().precision;
+    return s;
+  };
+
   // CONF-02: Non-existent model_path -> kFileNotFound.
   {
-    OnnxRuntimeBackend backend;
-    auto spec = model_package::to_model_spec(*det);
+    auto backend = GetParam().create(1);
+    auto spec = make_spec();
     spec.model_path = dir + "/missing_model.onnx";
-    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kFileNotFound);
+    EXPECT_EQ(backend->load(spec).code, inference::StatusCode::kFileNotFound);
   }
 
   // CONF-03: Tampered expected_sha256 -> kChecksumMismatch and backend stays unloaded.
   {
-    OnnxRuntimeBackend backend;
-    auto spec = model_package::to_model_spec(*det);
+    auto backend = GetParam().create(1);
+    auto spec = make_spec();
     spec.expected_sha256[0] = (spec.expected_sha256[0] == '0') ? '1' : '0';
-    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kChecksumMismatch);
+    EXPECT_EQ(backend->load(spec).code, inference::StatusCode::kChecksumMismatch);
 
     std::vector<std::uint8_t> buf = make_dummy_input(spec.input.shape, spec.input.dtype);
-    const auto infer_res = backend.infer(inference::TensorView{
+    const auto infer_res = backend->infer(inference::TensorView{
         buf.data(), buf.size(), spec.input.shape, spec.input.dtype, spec.input.name});
     EXPECT_EQ(infer_res.status.code, inference::StatusCode::kNotLoaded);
   }
 
   // CONF-04: Wrong tensor name, shape, and dtype vs ONNX graph.
   {
-    OnnxRuntimeBackend backend;
-    auto spec = model_package::to_model_spec(*det);
+    auto backend = GetParam().create(1);
+    auto spec = make_spec();
     spec.input.name = "bad_input_name";
-    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kShapeMismatch);
+    EXPECT_EQ(backend->load(spec).code, inference::StatusCode::kShapeMismatch);
   }
   {
-    OnnxRuntimeBackend backend;
-    auto spec = model_package::to_model_spec(*det);
+    auto backend = GetParam().create(1);
+    auto spec = make_spec();
     spec.input.shape.dims[2] += 1;
-    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kShapeMismatch);
+    EXPECT_EQ(backend->load(spec).code, inference::StatusCode::kShapeMismatch);
   }
   {
-    OnnxRuntimeBackend backend;
-    auto spec = model_package::to_model_spec(*det);
+    auto backend = GetParam().create(1);
+    auto spec = make_spec();
     spec.outputs[0].dtype = inference::DataType::kInt64;
-    EXPECT_EQ(backend.load(spec).code, inference::StatusCode::kDTypeMismatch);
+    EXPECT_EQ(backend->load(spec).code, inference::StatusCode::kDTypeMismatch);
   }
 }
 
 // CONF-09, CONF-10, and dynamic-batch CONF-13: Golden Package Numerical Conformance.
-TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceWithinTolerance) {
+TEST_P(RealBackendGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceWithinTolerance) {
   const std::string dir = resolve_golden_fixture_dir();
   if (dir.empty() || !std::filesystem::exists(dir)) {
     if (allow_missing_golden_fixture()) {
@@ -651,22 +755,32 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceW
   ASSERT_FALSE(suite.cases.empty());
 
   for (const auto& gc : suite.cases) {
-    SCOPED_TRACE("Golden case: " + gc.id);
-    const auto* entry = model_package::find_model_entry(pkg, gc.role, gc.precision);
-    ASSERT_NE(entry, nullptr);
+    if (!GetParam().run_int8_cases && gc.precision == inference::Precision::kInt8) {
+      continue;
+    }
+    SCOPED_TRACE("Backend: " + GetParam().name + " | Golden case: " + gc.id);
 
-    OnnxRuntimeBackendConfig cfg{};
-    cfg.intra_op_threads = 1;
-    cfg.max_dynamic_batch = 8;
-    OnnxRuntimeBackend backend(cfg);
-    const auto spec = model_package::to_model_spec(*entry);
-    const auto load_st = backend.load(spec);
-    ASSERT_TRUE(load_st.ok()) << load_st.message;
+    const inference::Precision lookup_precision =
+        (GetParam().precision == inference::Precision::kFp16) ? inference::Precision::kFp32
+                                                              : gc.precision;
+    const auto* entry = model_package::find_model_entry(pkg, gc.role, lookup_precision);
+    ASSERT_NE(entry, nullptr);
 
     const auto in_res =
         edgealpr::testing::load_npy_file(pkg.package_dir + "/golden/" + gc.input_path);
     ASSERT_TRUE(in_res.ok()) << in_res.status.message;
     const auto& in_npy = *in_res.value;
+    const std::int64_t fixed_batch =
+        in_npy.shape.rank > 0u ? std::max<std::int64_t>(1, in_npy.shape.dims[0]) : 1;
+
+    auto backend = GetParam().create(fixed_batch);
+    auto spec = model_package::to_model_spec(*entry);
+    if (GetParam().precision == inference::Precision::kFp16) {
+      spec.precision = inference::Precision::kFp16;
+    }
+
+    const auto load_st = backend->load(spec);
+    ASSERT_TRUE(load_st.ok()) << load_st.message;
 
     const inference::TensorView input_view{
         in_npy.bytes.data(),
@@ -676,14 +790,16 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceW
         spec.input.name,
     };
 
-    const auto infer_res = backend.infer(input_view);
+    const auto infer_res = backend->infer(input_view);
     ASSERT_TRUE(infer_res.ok()) << infer_res.status.message;
     ASSERT_EQ(infer_res.value->count, gc.output_paths.size());
 
-    const edgealpr::testing::GoldenTolerance tol =
-        (gc.precision == inference::Precision::kInt8 && suite.int8_tolerance.has_value())
-            ? *suite.int8_tolerance
-            : suite.fp32_tolerance;
+    edgealpr::testing::GoldenTolerance tol = suite.fp32_tolerance;
+    if (GetParam().precision == inference::Precision::kFp16) {
+      tol = suite.fp16_tolerance.value_or(kDefaultTuringFp16Tolerance);
+    } else if (gc.precision == inference::Precision::kInt8 && suite.int8_tolerance.has_value()) {
+      tol = *suite.int8_tolerance;
+    }
 
     for (std::size_t out_idx = 0u; out_idx < gc.output_paths.size(); ++out_idx) {
       const auto exp_res = edgealpr::testing::load_npy_file(
@@ -728,10 +844,18 @@ TEST(OnnxRuntimeGoldenConformanceTest, Conf09And10GoldenPackageMatchesReferenceW
     }
 
     // Also verify CONF-13 zero-allocation hot path on golden detector and dynamic-batch OCR inputs.
-    verify_hot_path_allocations(backend, input_view, true, gc.id);
+    verify_hot_path_allocations(*backend, input_view, true, GetParam().name + "/" + gc.id);
   }
 }
 
-#endif  // EDGEALPR_HAS_ONNXRUNTIME
+INSTANTIATE_TEST_SUITE_P(
+    RealBackendGoldenConformance,
+    RealBackendGoldenConformanceTest,
+    ::testing::ValuesIn(build_real_golden_params()),
+    [](const ::testing::TestParamInfo<RealBackendGoldenParam>& info) {
+      return info.param.name;
+    });
+
+#endif  // EDGEALPR_HAS_ONNXRUNTIME || EDGEALPR_HAS_TENSORRT
 
 }  // namespace edgealpr::backends::testing

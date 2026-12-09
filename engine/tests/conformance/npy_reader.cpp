@@ -316,6 +316,12 @@ Result<GoldenSuite> load_golden_suite(const std::string& suite_json_path) {
       tol.at("fp32").at("atol").get<double>(),
       tol.at("fp32").at("rtol").get<double>(),
   };
+  if (tol.contains("fp16")) {
+    suite.fp16_tolerance = GoldenTolerance{
+        tol.at("fp16").at("atol").get<double>(),
+        tol.at("fp16").at("rtol").get<double>(),
+    };
+  }
   if (tol.contains("int8")) {
     suite.int8_tolerance = GoldenTolerance{
         tol.at("int8").at("atol").get<double>(),

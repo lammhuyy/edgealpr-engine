@@ -5,6 +5,15 @@ All EdgeALPR contracts follow [Semantic Versioning](https://semver.org/):
 - `MINOR`: backward-compatible addition.
 - `PATCH`: clarification or non-functional fix.
 
+## 0.4.0 / 0.2.0 — 2026-12-09
+
+Backward-compatible minor updates for the optional TensorRT GPU backend (`006-tensorrt-gpu-backend`):
+- `external-outputs` (`runtime_config.schema.json` `0.4.0`):
+  - Added optional `"gpu_index"` (integer `>= 0`, default `0`) under `"backend"` to select the single CUDA device.
+  - Added `"fp16"` to `"backend"."precision"` enum (`["fp32", "fp16", "int8"]`).
+- `inference-backend` (`inference_backend.hpp` `0.2.0`):
+  - Added `Precision::kFp16` enumerator for TensorRT Turing FP16 tensor-core execution.
+
 ## 0.3.0 — 2026-12-08
 
 Backward-compatible minor update to `external-outputs` (`runtime_config.schema.json`):

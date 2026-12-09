@@ -141,13 +141,21 @@ TEST(ConfigLoaderTest, RejectsInvalidBoundsNegativeCoreAndNonSkeletonOptions) {
     EXPECT_FALSE(load_runtime_config_from_string(real_cam).ok);
   }
 
-  // TensorRT backend remains out of scope and fails loudly.
+  // TensorRT backend gating: rejected when ENABLE_TENSORRT=OFF, accepted when ON.
   {
     std::string trt_be = make_valid_json();
     trt_be.replace(trt_be.find(R"("fake")"), 6, R"("tensorrt")");
     const auto res = load_runtime_config_from_string(trt_be);
+#ifndef EDGEALPR_HAS_TENSORRT
     EXPECT_FALSE(res.ok);
     EXPECT_NE(res.error.find("TensorRT"), std::string::npos);
+    EXPECT_NE(res.error.find("not compiled in"), std::string::npos);
+#else
+    EXPECT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.backend.type, "tensorrt");
+    EXPECT_EQ(res.config.backend.gpu_index, 0u);
+    EXPECT_EQ(res.config.backend.precision, inference::Precision::kFp32);
+#endif
   }
 
   // RTSP enabled fails loudly.
@@ -498,6 +506,82 @@ TEST(ConfigLoaderTest, RejectsInvalidOcrTrackerAndLogWriterPinningFields) {
   ASSERT_NE(logger_pos, std::string::npos);
   neg_log_writer.replace(logger_pos, 11, R"("logger": 2, "log_writer": -1)");
   EXPECT_FALSE(load_runtime_config_from_string(neg_log_writer).ok);
+}
+
+TEST(ConfigLoaderTest, ValidatesTensorRtBackendFieldsPrecisionAndBuildGating) {
+  // BF16 and FP8 are never offered on any backend.
+  for (const char* bad_prec : {"bf16", "fp8"}) {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("fp32")"), 6, std::string("\"") + bad_prec + "\"");
+    const auto res = load_runtime_config_from_string(json);
+    EXPECT_FALSE(res.ok);
+  }
+
+  // FP16 is rejected on fake and onnxruntime backends.
+  for (const char* cpu_be : {"fake", "onnxruntime"}) {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("fake")"), 6, std::string("\"") + cpu_be + "\"");
+    json.replace(json.find(R"("fp32")"), 6, R"("fp16")");
+    const auto res = load_runtime_config_from_string(json);
+    EXPECT_FALSE(res.ok);
+  }
+
+  // Negative gpu_index and conflicting gpu_index/device_id fail cleanly.
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("precision": "fp32")"), 19,
+                 R"("precision": "fp32", "gpu_index": -1)");
+    EXPECT_FALSE(load_runtime_config_from_string(json).ok);
+  }
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("precision": "fp32")"), 19,
+                 R"("precision": "fp32", "gpu_index": 1, "device_id": 0)");
+    EXPECT_FALSE(load_runtime_config_from_string(json).ok);
+  }
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("precision": "fp32")"), 19,
+                 R"("precision": "fp32", "gpu_index": 2)");
+    const auto res = load_runtime_config_from_string(json);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.backend.gpu_index, 2u);
+  }
+
+  // Reject tensorrt_cache_dir inside model_package_path.
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("fake://0.1.0")"), 14, R"("/tmp/pkg_dir")");
+    json.replace(json.find(R"("precision": "fp32")"), 19,
+                 R"("precision": "fp32", "tensorrt_cache_dir": "/tmp/pkg_dir/cache")");
+    const auto res = load_runtime_config_from_string(json);
+    EXPECT_FALSE(res.ok);
+    EXPECT_NE(res.error.find("model_package_path"), std::string::npos);
+  }
+
+#ifdef EDGEALPR_HAS_TENSORRT
+  // TensorRT accepts fp32 and fp16, defaults gpu_index to 0, and rejects int8.
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("fake")"), 6, R"("tensorrt")");
+    json.replace(json.find(R"("fp32")"), 6, R"("fp16")");
+    json.replace(json.find(R"("precision": "fp16")"), 19,
+                 R"("precision": "fp16", "gpu_index": 1, "tensorrt_cache_dir": "/tmp/trt_cache")");
+    const auto res = load_runtime_config_from_string(json);
+    ASSERT_TRUE(res.ok) << res.error;
+    EXPECT_EQ(res.config.backend.type, "tensorrt");
+    EXPECT_EQ(res.config.backend.precision, inference::Precision::kFp16);
+    EXPECT_EQ(res.config.backend.gpu_index, 1u);
+    ASSERT_TRUE(res.config.backend.tensorrt_cache_dir.has_value());
+    EXPECT_EQ(*res.config.backend.tensorrt_cache_dir, "/tmp/trt_cache");
+  }
+  {
+    std::string json = make_valid_json();
+    json.replace(json.find(R"("fake")"), 6, R"("tensorrt")");
+    json.replace(json.find(R"("fp32")"), 6, R"("int8")");
+    EXPECT_FALSE(load_runtime_config_from_string(json).ok);
+  }
+#endif
 }
 
 #ifdef EDGEALPR_SOURCE_DIR

@@ -108,6 +108,7 @@ fi
 
 if [[ -z "${ENGINE_BIN}" ]]; then
   for cand in \
+    "${ENGINE_DIR}/build/release-trt-gst/edgealpr_engine" \
     "${ENGINE_DIR}/build/release-ort-gst/edgealpr_engine" \
     "${ENGINE_DIR}/build/release-ort/edgealpr_engine" \
     "${ENGINE_DIR}/build/debug-ort/edgealpr_engine"; do
@@ -137,6 +138,10 @@ esac
 ONNXRUNTIME_ROOT="${ONNXRUNTIME_ROOT:-${DEFAULT_ORT_ROOT}}"
 if [[ -d "${ONNXRUNTIME_ROOT}/lib" ]]; then
   export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
+TENSORRT_ROOT="${TENSORRT_ROOT:-${REPO_ROOT}/.sdk/tensorrt-x64}"
+if [[ -d "${TENSORRT_ROOT}/lib" ]]; then
+  export LD_LIBRARY_PATH="${TENSORRT_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
 
 if [[ -z "${VIDEO_PATH}" ]]; then
@@ -219,7 +224,7 @@ COMPILER_VER="$(c++ --version 2>/dev/null | head -n1 || echo "unknown")"
 ORT_VER="$(readlink -f "${ONNXRUNTIME_ROOT}" 2>/dev/null | xargs basename || echo "unknown")"
 GST_VER="$(pkg-config --modversion gstreamer-1.0 2>/dev/null || echo "unknown")"
 GIT_COMMIT="${GIT_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "unknown")}"
-REPRO_CMD="./scripts/bench.sh --config $(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${CONFIG_PATH}" "${REPO_ROOT}") --video $(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${VIDEO_PATH}" "${REPO_ROOT}") --warmup-sec ${WARMUP_SEC} --intra-op-threads ${INTRA_OP_THREADS}"
+REPRO_CMD="./scripts/bench.sh --config $(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${CONFIG_PATH}" "${REPO_ROOT}") --video $(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${VIDEO_PATH}" "${REPO_ROOT}") --backend ${BACKEND} --warmup-sec ${WARMUP_SEC} --intra-op-threads ${INTRA_OP_THREADS}"
 if [[ -n "${GROUND_TRUTH_PATH}" ]]; then
   REPRO_CMD="${REPRO_CMD} --ground-truth $(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${GROUND_TRUTH_PATH}" "${REPO_ROOT}")"
 fi

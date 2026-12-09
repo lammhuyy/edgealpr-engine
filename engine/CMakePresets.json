@@ -85,6 +85,30 @@
       }
     },
     {
+      "name": "debug-trt",
+      "displayName": "Debug + TensorRT",
+      "inherits": "debug",
+      "description": "Debug build with TensorRT GPU backend enabled for Turing SM 7.5",
+      "binaryDir": "${sourceDir}/build/debug-trt",
+      "cacheVariables": {
+        "ENABLE_TENSORRT": "ON",
+        "EDGEALPR_ENABLE_TENSORRT": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "75"
+      }
+    },
+    {
+      "name": "release-trt-gst",
+      "displayName": "Release + ONNX Runtime + TensorRT + GStreamer",
+      "inherits": "release-ort-gst",
+      "description": "Optimized RelWithDebInfo build with ONNX Runtime, TensorRT GPU, and GStreamer 1.x capture enabled",
+      "binaryDir": "${sourceDir}/build/release-trt-gst",
+      "cacheVariables": {
+        "ENABLE_TENSORRT": "ON",
+        "EDGEALPR_ENABLE_TENSORRT": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "75"
+      }
+    },
+    {
       "name": "release-ort",
       "displayName": "Release + ONNX Runtime",
       "inherits": "release",
@@ -195,6 +219,14 @@
       "configurePreset": "debug-ort"
     },
     {
+      "name": "debug-trt",
+      "configurePreset": "debug-trt"
+    },
+    {
+      "name": "release-trt-gst",
+      "configurePreset": "release-trt-gst"
+    },
+    {
       "name": "release-ort",
       "configurePreset": "release-ort"
     },
@@ -266,6 +298,13 @@
     {
       "name": "debug-ort",
       "configurePreset": "debug-ort",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-trt",
+      "configurePreset": "debug-trt",
       "output": {
         "outputOnFailure": true
       }
