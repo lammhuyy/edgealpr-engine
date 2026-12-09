@@ -11,7 +11,8 @@ Precedence:
      (e.g., ``.sdk/tensorrt-x64`` or ``TensorRT-10.x``).
      Searches using ``NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH`` so cross-compile
      or system root-path filters do not hide an explicit SDK path.
-  2. Standard system locations (e.g., ``/usr/include/x86_64-linux-gnu``,
+  2. Monorepo-local ``.sdk/tensorrt-x64`` fallback when ``TENSORRT_ROOT`` is unset.
+  3. Standard system locations (e.g., ``/usr/include/x86_64-linux-gnu``,
      ``/usr/local/include``, ``/usr/lib/x86_64-linux-gnu``).
 #]=======================================================================]
 
@@ -22,6 +23,8 @@ if(DEFINED TENSORRT_ROOT AND NOT "${TENSORRT_ROOT}" STREQUAL "")
   set(_trt_root "${TENSORRT_ROOT}")
 elseif(DEFINED ENV{TENSORRT_ROOT} AND NOT "$ENV{TENSORRT_ROOT}" STREQUAL "")
   set(_trt_root "$ENV{TENSORRT_ROOT}")
+elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../.sdk/tensorrt-x64/include/NvInfer.h")
+  get_filename_component(_trt_root "${CMAKE_CURRENT_LIST_DIR}/../../.sdk/tensorrt-x64" REALPATH)
 endif()
 
 if(_trt_root)

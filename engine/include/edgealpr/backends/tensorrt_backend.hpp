@@ -14,7 +14,7 @@ struct TensorRtBackendConfig {
   int gpu_index = 0;
   std::string cache_dir{};
   std::int64_t fixed_dynamic_batch = 1;
-  std::size_t workspace_pool_bytes = 256u * 1024u * 1024u;
+  std::size_t workspace_pool_bytes = std::size_t{256} * std::size_t{1024} * std::size_t{1024};
 };
 
 /// Single-threaded, non-throwing TensorRT GPU implementation of IInferenceBackend.

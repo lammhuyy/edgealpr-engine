@@ -157,6 +157,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_tensorrt_backend.cpp" AND TARGE
     edgealpr_backend_tensorrt
     edgealpr_model_package
   )
+  target_include_directories(test_tensorrt_backend PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/backends/tensorrt"
+  )
   if(EDGEALPR_GOLDEN_FIXTURE_DIR)
     target_compile_definitions(test_tensorrt_backend PRIVATE
       EDGEALPR_GOLDEN_FIXTURE_DIR="${EDGEALPR_GOLDEN_FIXTURE_DIR}"

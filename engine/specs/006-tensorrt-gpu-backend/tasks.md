@@ -235,3 +235,21 @@ Task: "T031 [US3] Regenerate docs/benchmark-report.md via scripts/render_report.
 - `[US1]` / `[US2]` / `[US3]` labels trace directly to `spec.md` User Stories 1–3.
 - Do **not** modify `engine/src/tracker/`, `engine/src/vision/`, `engine/src/io/log_writer/`, `engine/src/io/jsonl_writer.cpp`, or `scripts/render_report.py`.
 - Workstation prerequisite for `T029`–`T031` and `T035`: reboot `fablab-nnlh` to clear the `595.99.02` vs `595.112.07` NVML driver mismatch and install CUDA 12.x + TensorRT 10.x.
+
+---
+
+## Phase 7: Convergence
+
+- [X] T036 CRITICAL: Resolve all 10 `clang-tidy` diagnostics in `engine/include/edgealpr/backends/tensorrt_backend.hpp`, `engine/src/backends/tensorrt/trt_engine_cache.cpp`, and `engine/src/backends/tensorrt/trt_logger.hpp` so `clang-tidy` passes with zero errors per Constitution VIII (contradicts)
+- [X] T037 Return concrete fixed input and output shapes (`fixed_input_shape` and `cached_views` shapes) from `TensorRtBackend::input_shape()` and `TensorRtBackend::output_shapes()` in `engine/src/backends/tensorrt/tensorrt_backend.cpp` and add dynamic-batch shape assertions in `engine/tests/unit/test_tensorrt_backend.cpp` per FR-008 (contradicts)
+- [X] T038 Log a warning, discard the incompatible cached engine, and fall through to ONNX validation and atomic rebuild when `validate_deserialized_engine_io()` fails on cache hit in `engine/src/backends/tensorrt/tensorrt_backend.cpp` per FR-013 (partial)
+- [X] T039 Sync the repository to Raspberry Pi 5 (`ssh fabcom@pi5-fabcom.local`, no CUDA/TensorRT installed), run `./engine/scripts/test.sh debug-ort` (`ENABLE_TENSORRT=OFF`) verifying 100% passing tests, and confirm startup with `backend.type: "tensorrt"` fails loudly with `"TensorRT support was not compiled in"` per SC-001 (partial)
+- [X] T040 Add `.sdk/tensorrt-x64` auto-discovery fallback when `TENSORRT_ROOT` is unset in `engine/cmake/FindTensorRT.cmake` so `cmake --preset debug-trt` and `cmake --preset release-trt-gst` configure without explicit `-DTENSORRT_ROOT` per plan: FindTensorRT.cmake (partial)
+- [X] T041 Extend `engine/tests/unit/test_tensorrt_backend.cpp` to assert reduced warm `last_load_ms()`, test stale `key_sha256` header mismatch triggering self-healing rebuild at an existing cache path, and verify cache key sensitivity across model SHA-256, TensorRT version, GPU name, compute capability, precision, and fixed input shape per US2/AC3 (partial)
+- [X] T042 Resolve the enclosing model package root via ancestor `manifest.json` lookup in `TensorRtBackend::load()` (`engine/src/backends/tensorrt/tensorrt_backend.cpp`) so `cache_dir` inside a package with nested ONNX paths is rejected, with a matching unit test in `engine/tests/unit/test_tensorrt_backend.cpp` per FR-014 (partial)
+
+## Phase 8: Convergence
+
+- [X] T043 CRITICAL: Replace direct `#include <NvInferRuntimeBase.h>` with `#include <NvInferRuntime.h>` in `engine/src/backends/tensorrt/trt_logger.hpp` so the header is self-contained and `clang-tidy -p build/debug-trt` passes with zero errors across all TensorRT headers and sources per Constitution VIII (contradicts)
+- [X] T044 CRITICAL: Replace the per-instance `trt_detail::TrtLogger logger{}` member in `TensorRtBackend::Impl` (`engine/src/backends/tensorrt/tensorrt_backend.cpp`) with a process-wide singleton `shared_trt_logger()` so coexisting detector and OCR `TensorRtBackend` instances never trigger TensorRT global-logger mismatch warnings, dangling-logger use-after-free on out-of-order destruction, or lost OCR error diagnostics, and add a unit test in `engine/tests/unit/test_tensorrt_backend.cpp` covering out-of-order destruction of two coexisting instances per Constitution II (contradicts)
+- [X] T045 Guard moved-from null `impl_` in `TensorRtBackend::info()` and `TensorRtBackend::load()` in `engine/src/backends/tensorrt/tensorrt_backend.cpp` to match the moved-from safety of all other `TensorRtBackend` methods per contracts/module-interfaces.md: TensorRtBackend (partial)

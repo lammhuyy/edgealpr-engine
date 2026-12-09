@@ -466,6 +466,31 @@ std::string build_trt_version_string() {
          "_lib" + std::to_string(lib_ver);
 }
 
+std::filesystem::path resolve_model_package_root(const std::filesystem::path& model_path) {
+  std::filesystem::path immediate_parent = model_path.parent_path();
+  if (immediate_parent.empty()) {
+    return {};
+  }
+  std::error_code ec;
+  std::filesystem::path cur = std::filesystem::absolute(immediate_parent, ec);
+  if (ec) {
+    cur = immediate_parent;
+  }
+  cur = cur.lexically_normal();
+  for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+    std::error_code exists_ec;
+    if (std::filesystem::is_regular_file(cur / "manifest.json", exists_ec) && !exists_ec) {
+      return cur;
+    }
+    const std::filesystem::path parent = cur.parent_path();
+    if (parent == cur) {
+      break;
+    }
+    cur = parent;
+  }
+  return immediate_parent;
+}
+
 }  // namespace
 
 struct TensorRtBackend::Impl {
@@ -500,7 +525,6 @@ struct TensorRtBackend::Impl {
   }
 
   TensorRtBackendConfig config{};
-  trt_detail::TrtLogger logger{};
 
   bool loaded = false;
   bool device_selected = false;
@@ -536,6 +560,10 @@ TensorRtBackend::TensorRtBackend(TensorRtBackend&&) noexcept = default;
 TensorRtBackend& TensorRtBackend::operator=(TensorRtBackend&&) noexcept = default;
 
 Status TensorRtBackend::load(const ModelSpec& spec) {
+  if (!impl_) {
+    return Status::Error(StatusCode::kInvalidArgument,
+                         "TensorRtBackend instance is in moved-from state");
+  }
   const auto t_start = std::chrono::steady_clock::now();
   impl_->reset_state();
 
@@ -608,7 +636,7 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
           : (!spec.cache_dir.empty() ? std::filesystem::path(spec.cache_dir)
                                      : trt_detail::resolve_default_cache_dir());
 
-  const std::filesystem::path pkg_dir = model_fs_path.parent_path();
+  const std::filesystem::path pkg_dir = resolve_model_package_root(model_fs_path);
   if (!pkg_dir.empty() && trt_detail::is_path_inside_directory(cache_dir, pkg_dir)) {
     return Status::Error(StatusCode::kInvalidArgument,
                          "TensorRT engine cache directory '" + cache_dir.string() +
@@ -679,8 +707,9 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
   impl_->resolved_cache_path = cache_path.string();
 
   try {
-    impl_->logger.clear_last_error();
-    impl_->runtime.reset(nvinfer1::createInferRuntime(impl_->logger));
+    auto& trt_logger = trt_detail::shared_trt_logger();
+    trt_logger.clear_last_error();
+    impl_->runtime.reset(nvinfer1::createInferRuntime(trt_logger));
     if (!impl_->runtime) {
       impl_->reset_state();
       return Status::Error(StatusCode::kBackendError,
@@ -699,10 +728,12 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
           const Status io_st = validate_deserialized_engine_io(
               *impl_->engine, spec, impl_->config.fixed_dynamic_batch);
           if (!io_st.ok()) {
-            impl_->reset_state();
-            return io_st;
+            std::cerr << "[TensorRT Cache] Incompatible engine I/O in '" << cache_path.string()
+                      << "' (" << io_st.message << "); rebuilding from ONNX\n";
+            impl_->engine.reset();
+          } else {
+            impl_->loaded_from_cache = true;
           }
-          impl_->loaded_from_cache = true;
         } else {
           std::cerr << "[TensorRT Cache] Deserialization failed for '" << cache_path.string()
                     << "'; rebuilding from ONNX\n";
@@ -716,7 +747,7 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
 
     // 4. On cache miss or invalid cache, parse ONNX, validate graph I/O, build, and cache atomically.
     if (!impl_->engine) {
-      std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(impl_->logger));
+      std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(trt_logger));
       if (!builder) {
         impl_->reset_state();
         return Status::Error(StatusCode::kBackendError, "nvinfer1::createInferBuilder failed");
@@ -729,7 +760,7 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
       }
 
       std::unique_ptr<nvonnxparser::IParser> parser(
-          nvonnxparser::createParser(*network, impl_->logger));
+          nvonnxparser::createParser(*network, trt_logger));
       if (!parser) {
         impl_->reset_state();
         return Status::Error(StatusCode::kBackendError, "nvonnxparser::createParser failed");
@@ -737,7 +768,7 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
 
       if (!parser->parseFromFile(spec.model_path.c_str(),
                                  static_cast<int>(nvinfer1::ILogger::Severity::kWARNING))) {
-        const std::string detail = impl_->logger.last_error();
+        const std::string detail = trt_logger.last_error();
         impl_->reset_state();
         return Status::Error(StatusCode::kBackendError,
                              "Failed to parse ONNX model '" + spec.model_path + "'" +
@@ -850,7 +881,7 @@ Status TensorRtBackend::load(const ModelSpec& spec) {
       std::unique_ptr<nvinfer1::IHostMemory> plan(
           builder->buildSerializedNetwork(*network, *builder_cfg));
       if (!plan || plan->data() == nullptr || plan->size() == 0u) {
-        const std::string detail = impl_->logger.last_error();
+        const std::string detail = trt_logger.last_error();
         impl_->reset_state();
         return Status::Error(StatusCode::kBackendError,
                              "TensorRT buildSerializedNetwork failed" +
@@ -1082,6 +1113,9 @@ Result<TensorViewSet> TensorRtBackend::infer(const TensorView& input) {
 }
 
 BackendInfo TensorRtBackend::info() const {
+  if (!impl_) {
+    return BackendInfo{"tensorrt", Precision::kFp32, "cuda:0"};
+  }
   return BackendInfo{
       "tensorrt",
       impl_->spec.precision,
@@ -1090,14 +1124,17 @@ BackendInfo TensorRtBackend::info() const {
 }
 
 Shape TensorRtBackend::input_shape() const noexcept {
-  return impl_->spec.input.shape;
+  return impl_ ? impl_->fixed_input_shape : Shape{};
 }
 
 std::vector<Shape> TensorRtBackend::output_shapes() const {
   std::vector<Shape> shapes;
-  shapes.reserve(impl_->spec.outputs.size());
-  for (const auto& out : impl_->spec.outputs) {
-    shapes.push_back(out.shape);
+  if (!impl_) {
+    return shapes;
+  }
+  shapes.reserve(impl_->cached_views.count);
+  for (std::size_t i = 0u; i < impl_->cached_views.count; ++i) {
+    shapes.push_back(impl_->cached_views.tensors[i].shape);
   }
   return shapes;
 }

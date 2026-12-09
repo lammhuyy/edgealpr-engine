@@ -19,6 +19,14 @@ namespace {
 
 std::atomic<std::uint64_t> g_tmp_counter{0};
 
+std::string errno_message(int err_num) {
+  return std::system_category().message(err_num);
+}
+
+const char* read_env_startup(const char* name) noexcept {
+  return std::getenv(name);  // NOLINT(concurrency-mt-unsafe)
+}
+
 bool hex_to_bytes32(std::string_view hex, std::array<std::uint8_t, 32>& out) noexcept {
   if (hex.size() != 64u) {
     return false;
@@ -84,10 +92,11 @@ bool write_all_fd(int fd, const void* buf, std::size_t len, std::string& error_o
   while (written < len) {
     const ssize_t rc = ::write(fd, p + written, len - written);
     if (rc < 0) {
-      if (errno == EINTR) {
+      const int saved_errno = errno;
+      if (saved_errno == EINTR) {
         continue;
       }
-      error_out = std::string("write() failed: ") + std::strerror(errno);
+      error_out = std::string("write() failed: ") + errno_message(saved_errno);
       return false;
     }
     if (rc == 0) {
@@ -114,7 +123,7 @@ std::filesystem::path normalize_for_containment(const std::filesystem::path& p) 
   while (s.size() > 1u && s.back() == '/') {
     s.pop_back();
   }
-  return std::filesystem::path(s);
+  return {s};
 }
 
 }  // namespace
@@ -164,17 +173,17 @@ EngineCacheKeyInfo build_engine_cache_key(const EngineCacheKeyInputs& inputs) {
 }
 
 std::filesystem::path resolve_default_cache_dir() {
-  if (const char* xdg = std::getenv("XDG_CACHE_HOME")) {
+  if (const char* xdg = read_env_startup("XDG_CACHE_HOME")) {
     if (xdg[0] != '\0') {
       return std::filesystem::path(xdg) / "edgealpr" / "tensorrt";
     }
   }
-  if (const char* home = std::getenv("HOME")) {
+  if (const char* home = read_env_startup("HOME")) {
     if (home[0] != '\0') {
       return std::filesystem::path(home) / ".cache" / "edgealpr" / "tensorrt";
     }
   }
-  if (const char* tmpdir = std::getenv("TMPDIR")) {
+  if (const char* tmpdir = read_env_startup("TMPDIR")) {
     if (tmpdir[0] != '\0') {
       return std::filesystem::path(tmpdir) / "edgealpr" / "tensorrt";
     }
@@ -323,19 +332,22 @@ bool write_cache_atomic(const std::filesystem::path& cache_path,
 
   const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) {
+    const int saved_errno = errno;
     error_out = "Failed to open temp cache file '" + tmp_path.string() +
-                "': " + std::strerror(errno);
+                "': " + errno_message(saved_errno);
     return false;
   }
 
   bool ok = write_all_fd(fd, hdr.data(), hdr.size(), error_out) &&
             write_all_fd(fd, payload_data, payload_size, error_out);
   if (ok && ::fsync(fd) != 0) {
-    error_out = std::string("fsync() failed on cache file: ") + std::strerror(errno);
+    const int saved_errno = errno;
+    error_out = std::string("fsync() failed on cache file: ") + errno_message(saved_errno);
     ok = false;
   }
   if (::close(fd) != 0 && ok) {
-    error_out = std::string("close() failed on cache file: ") + std::strerror(errno);
+    const int saved_errno = errno;
+    error_out = std::string("close() failed on cache file: ") + errno_message(saved_errno);
     ok = false;
   }
 
