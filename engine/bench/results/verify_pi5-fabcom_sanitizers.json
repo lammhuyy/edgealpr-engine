@@ -1,0 +1,53 @@
+{
+  "schema_type": "verification_run",
+  "schema_version": "1.0.0",
+  "host_name": "pi5-fabcom",
+  "cpu_arch": "aarch64",
+  "tool": "sanitizers",
+  "status": "pass",
+  "timestamp_utc": "2026-12-09T02:57:11Z",
+  "reproduction_command": "./scripts/verify.sh sanitizers",
+  "hardware": {
+    "cpu_model": "Raspberry Pi 5 Model B Rev 1.0",
+    "cpu_cores": 4,
+    "ram_mb": 8058
+  },
+  "software": {
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.18.60+rpt-rpi-2712",
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+    "onnxruntime_version": "onnxruntime-linux-aarch64-1.23.2",
+    "gstreamer_version": "1.26.2",
+    "git_commit": "2d24e0f"
+  },
+  "project_findings_count": 0,
+  "details": {
+    "runs": [
+      {
+        "preset": "asan-ubsan-ort",
+        "sanitizers": "ASan+UBSan+LSan",
+        "status": "pass",
+        "exit_code": 0,
+        "duration_sec": 12,
+        "suppression_file": "engine/tests/suppressions/lsan.supp"
+      },
+      {
+        "preset": "asan-ubsan-gst",
+        "sanitizers": "ASan+UBSan+LSan",
+        "status": "pass",
+        "exit_code": 0,
+        "duration_sec": 8,
+        "suppression_file": "engine/tests/suppressions/lsan.supp"
+      },
+      {
+        "preset": "tsan",
+        "sanitizers": "TSan",
+        "status": "skipped",
+        "exit_code": 0,
+        "duration_sec": 0,
+        "suppression_file": "none",
+        "note": "aarch64 16KB-page 47-bit VMA unsupported by GCC libtsan; TSan verified on x86_64"
+      }
+    ]
+  }
+}

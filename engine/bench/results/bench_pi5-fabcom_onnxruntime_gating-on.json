@@ -1,0 +1,122 @@
+{
+  "schema_type": "benchmark_run",
+  "schema_version": "1.0.0",
+  "host_name": "pi5-fabcom",
+  "cpu_arch": "aarch64",
+  "backend": "onnxruntime",
+  "gating_mode": "on",
+  "timestamp_utc": "2026-12-09T02:56:19Z",
+  "reproduction_command": "./scripts/bench.sh --config engine/bench/bench_config.json --video engine/bench/bench_clip.mkv --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json",
+  "hardware": {
+    "cpu_model": "Raspberry Pi 5 Model B Rev 1.0",
+    "cpu_cores": 4,
+    "ram_mb": 8058
+  },
+  "software": {
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.18.60+rpt-rpi-2712",
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+    "onnxruntime_version": "onnxruntime-linux-aarch64-1.23.2",
+    "gstreamer_version": "1.26.2",
+    "git_commit": "2d24e0f"
+  },
+  "clip": {
+    "path": "/home/fabcom/edgealpr-engine/engine/bench/bench_clip.mkv",
+    "name": "bench_clip.mkv",
+    "ground_truth_path": "/home/fabcom/edgealpr-engine/engine/bench/ground_truth.json"
+  },
+  "warmup": {
+    "warmup_sec": 5,
+    "method": "untimed_warmup_pass_discarded"
+  },
+  "metrics": {
+    "frames_produced": 300,
+    "frames_processed": 300,
+    "sustained_fps": 170.69,
+    "wall_time_sec": 1.7576,
+    "cpu_time_sec": 1.7753,
+    "process_cpu_pct": 101.0,
+    "host_cpu_total_pct": 26.89,
+    "cpu_per_core_pct": [
+      {
+        "core": 0,
+        "util_pct": 95.16
+      },
+      {
+        "core": 1,
+        "util_pct": 8.06
+      },
+      {
+        "core": 2,
+        "util_pct": 1.64
+      },
+      {
+        "core": 3,
+        "util_pct": 2.16
+      }
+    ],
+    "peak_rss_kb": 262928,
+    "peak_rss_source": "proc_status_vmhwm",
+    "latency_ms": {
+      "end_to_end": {
+        "count": 300,
+        "min": 0.5559,
+        "p50": 0.598,
+        "p95": 0.7127,
+        "p99": 1.1305,
+        "max": 1.3502
+      },
+      "stage1_capture": {
+        "count": 300,
+        "min": 0.5102,
+        "p50": 0.5489,
+        "p95": 0.5816,
+        "p99": 0.7782,
+        "max": 0.8887
+      },
+      "stage2_inference": {
+        "count": 300,
+        "min": 0.0302,
+        "p50": 0.0364,
+        "p95": 0.0911,
+        "p99": 0.1075,
+        "max": 0.1504
+      },
+      "stage3_output": {
+        "count": 300,
+        "min": 0.0002,
+        "p50": 0.0005,
+        "p95": 0.0015,
+        "p99": 0.0015,
+        "max": 0.0067
+      }
+    },
+    "drops": {
+      "total": 0,
+      "pool_exhausted": 0,
+      "q1_overflow": 0,
+      "infer_error": 0,
+      "q2_overflow": 0,
+      "output_error": 0,
+      "shutdown": 0,
+      "tracks_capacity": 0,
+      "log_queue": 0
+    },
+    "ocr": {
+      "calls": 9,
+      "frames_processed": 300,
+      "calls_per_frame": 0.03
+    },
+    "accuracy": {
+      "matched": 3,
+      "total": 3,
+      "rate": 1.0,
+      "observed_plates": [
+        "2053",
+        "6757",
+        "75"
+      ]
+    },
+    "jsonl_valid_lines": 3
+  }
+}

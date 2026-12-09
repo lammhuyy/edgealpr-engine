@@ -1,0 +1,9 @@
+# Third-party ThreadSanitizer (TSan) suppressions for EdgeALPR.
+# Every entry MUST include a '# Justification:' comment on the preceding line and MUST NOT match project code.
+
+# Justification: ONNX Runtime — Uninstrumented prebuilt libonnxruntime.so internal threadpool synchronization invisible to TSan.
+race:libonnxruntime.so
+# Justification: GStreamer/GLib — Uninstrumented libgstreamer/libglib internal mutex/atomic operations outside project code.
+race:libgstreamer-1.0.so
+# Justification: GStreamer/GLib — Uninstrumented libglib internal thread-pool and condvar operations.
+race:libglib-2.0.so

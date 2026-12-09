@@ -31,7 +31,8 @@ namespace {
 void print_usage() {
   std::cerr << "Usage: edgealpr_engine --config <path/to/config.json> "
                "[--intra-op-threads <N>] [--duration-sec <seconds>] "
-               "[--fake-latency-ms <ms>] [--benchmark-out <path.json>] [--help]\n";
+               "[--fake-latency-ms <ms>] [--benchmark-out <path.json>] "
+               "[--metrics-json <path.json>] [--help]\n";
 }
 
 bool parse_non_negative_int64(const char* text, std::int64_t& out) noexcept {
@@ -115,11 +116,133 @@ bool write_benchmark_json(const std::string& out_path,
   }
 }
 
+nlohmann::json serialize_percentile_summary(const edgealpr::core::PercentileSummary& s) {
+  return nlohmann::json{
+      {"count", s.count},
+      {"min_us", s.min_us},
+      {"p50_us", s.p50_us},
+      {"p95_us", s.p95_us},
+      {"p99_us", s.p99_us},
+      {"max_us", s.max_us},
+  };
+}
+
+nlohmann::json serialize_queue_snapshot(const edgealpr::core::QueueSnapshot& q) {
+  return nlohmann::json{
+      {"enqueued", q.counters.enqueued},
+      {"dequeued", q.counters.dequeued},
+      {"dropped", q.counters.dropped},
+      {"depth_final", q.current_depth},
+      {"depth_peak", q.peak_depth},
+      {"capacity", q.capacity},
+  };
+}
+
+bool write_metrics_json(const std::string& out_path,
+                        const edgealpr::io::RuntimeConfig& cfg,
+                        const edgealpr::core::PipelineMetrics& metrics) {
+  try {
+    const double ocr_ratio =
+        metrics.frames_processed > 0
+            ? static_cast<double>(metrics.ocr_calls) /
+                  static_cast<double>(metrics.frames_processed)
+            : 0.0;
+    const std::uint64_t rss_start_kb = metrics.rss_start_bytes / 1024u;
+    const std::uint64_t rss_end_kb = metrics.rss_end_bytes / 1024u;
+    const std::int64_t rss_delta_kb =
+        static_cast<std::int64_t>(rss_end_kb) - static_cast<std::int64_t>(rss_start_kb);
+
+    nlohmann::json doc = {
+        {"run_context",
+         {
+             {"mode", cfg.ocr.gating_enabled ? "on" : "off"},
+             {"backend", cfg.backend.type},
+             {"video_path", cfg.capture.source_type == edgealpr::io::CaptureSourceType::kFile
+                                ? nlohmann::json(cfg.capture.file_path)
+                                : nlohmann::json(cfg.capture.source)},
+         }},
+        {"frames",
+         {
+             {"produced", metrics.frames_produced},
+             {"processed", metrics.frames_processed},
+             {"dropped_total", metrics.total_dropped()},
+             {"dropped_pool_exhausted", metrics.dropped_pool_exhausted},
+             {"dropped_q1_overflow", metrics.dropped_q1_overflow},
+             {"dropped_infer_error", metrics.dropped_infer_error},
+             {"dropped_q2_overflow", metrics.dropped_q2_overflow},
+             {"dropped_output_error", metrics.dropped_output_error},
+             {"dropped_shutdown", metrics.dropped_shutdown},
+             {"accounting_ok", metrics.accounting_ok()},
+         }},
+        {"buffer_pool",
+         {
+             {"capacity", metrics.pool_capacity},
+             {"in_use_at_shutdown", metrics.pool_in_use_at_shutdown},
+         }},
+        {"capture",
+         {
+             {"errors", metrics.capture_errors},
+             {"retries", metrics.capture_retries},
+         }},
+        {"memory_rss_kb",
+         {
+             {"start_kb", rss_start_kb},
+             {"end_kb", rss_end_kb},
+             {"delta_kb", rss_delta_kb},
+         }},
+        {"queues",
+         {
+             {"q1_cap_to_infer", serialize_queue_snapshot(metrics.q1)},
+             {"q2_infer_to_out", serialize_queue_snapshot(metrics.q2)},
+             {"q_log_writer", serialize_queue_snapshot(metrics.log_queue)},
+         }},
+        {"alpr",
+         {
+             {"ocr_calls", metrics.ocr_calls},
+             {"ocr_calls_per_frame", ocr_ratio},
+             {"tracks_created", metrics.tracks_created},
+             {"tracks_confirmed", metrics.tracks_confirmed},
+             {"tracks_expired", metrics.tracks_expired},
+             {"tracks_dropped_capacity", metrics.tracks_dropped_capacity},
+         }},
+        {"log_writer",
+         {
+             {"records_written", metrics.log_records_written},
+             {"records_dropped", metrics.log_queue.counters.dropped},
+             {"write_errors", metrics.log_write_errors},
+         }},
+        {"process_timing",
+         {
+             {"cpu_time_sec", metrics.cpu_time_sec},
+             {"wall_time_sec", metrics.wall_time_sec},
+         }},
+        {"latency_us",
+         {
+             {"stage1_capture", serialize_percentile_summary(metrics.stage1_capture.summarize())},
+             {"stage2_inference",
+              serialize_percentile_summary(metrics.stage2_inference.summarize())},
+             {"stage3_output", serialize_percentile_summary(metrics.stage3_output.summarize())},
+             {"end_to_end", serialize_percentile_summary(metrics.end_to_end.summarize())},
+         }},
+    };
+
+    std::ofstream ofs(out_path, std::ios::out | std::ios::trunc);
+    if (!ofs.is_open()) {
+      return false;
+    }
+    ofs << doc.dump(2) << '\n';
+    return ofs.good();
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   std::string config_path;
   std::string benchmark_out_path;
+  std::string metrics_json_path;
   std::int64_t intra_op_threads = 1;
   std::int64_t duration_sec = 0;
   std::int64_t fake_latency_ms = 0;
@@ -142,6 +265,12 @@ int main(int argc, char* argv[]) {
         return 1;
       }
       benchmark_out_path = argv[++i];
+    } else if (arg == "--metrics-json") {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        std::cerr << "Error: --metrics-json requires a non-empty file path\n";
+        return 1;
+      }
+      metrics_json_path = argv[++i];
     } else if (arg == "--intra-op-threads") {
       if (i + 1 >= argc || !parse_non_negative_int64(argv[i + 1], intra_op_threads) ||
           intra_op_threads <= 0 ||
@@ -351,6 +480,10 @@ int main(int argc, char* argv[]) {
 
   if (!benchmark_out_path.empty() && !write_benchmark_json(benchmark_out_path, cfg, metrics)) {
     std::cerr << "Failed to write benchmark output JSON: " << benchmark_out_path << '\n';
+    return 2;
+  }
+  if (!metrics_json_path.empty() && !write_metrics_json(metrics_json_path, cfg, metrics)) {
+    std::cerr << "Failed to write metrics JSON: " << metrics_json_path << '\n';
     return 2;
   }
 

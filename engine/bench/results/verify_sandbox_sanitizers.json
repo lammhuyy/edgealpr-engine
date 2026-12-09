@@ -1,0 +1,52 @@
+{
+  "schema_type": "verification_run",
+  "schema_version": "1.0.0",
+  "host_name": "sandbox",
+  "cpu_arch": "x86_64",
+  "tool": "sanitizers",
+  "status": "pass",
+  "timestamp_utc": "2026-12-08T18:42:49Z",
+  "reproduction_command": "./scripts/verify.sh sanitizers",
+  "hardware": {
+    "cpu_model": "Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz",
+    "cpu_cores": 20,
+    "ram_mb": 31878
+  },
+  "software": {
+    "os": "Ubuntu 26.04.1 LTS",
+    "kernel": "7.0.0-44-generic",
+    "compiler": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "onnxruntime_version": "onnxruntime-linux-x64-1.23.2",
+    "gstreamer_version": "1.28.2",
+    "git_commit": "2d24e0f"
+  },
+  "project_findings_count": 0,
+  "details": {
+    "runs": [
+      {
+        "preset": "asan-ubsan-ort",
+        "sanitizers": "ASan+UBSan+LSan",
+        "status": "pass",
+        "exit_code": 0,
+        "duration_sec": 58,
+        "suppression_file": "engine/tests/suppressions/lsan.supp"
+      },
+      {
+        "preset": "asan-ubsan-gst",
+        "sanitizers": "ASan+UBSan+LSan",
+        "status": "pass",
+        "exit_code": 0,
+        "duration_sec": 12,
+        "suppression_file": "engine/tests/suppressions/lsan.supp"
+      },
+      {
+        "preset": "tsan",
+        "sanitizers": "TSan",
+        "status": "pass",
+        "exit_code": 0,
+        "duration_sec": 11,
+        "suppression_file": "none"
+      }
+    ]
+  }
+}

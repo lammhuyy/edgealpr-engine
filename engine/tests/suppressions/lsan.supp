@@ -1,0 +1,11 @@
+# Third-party LeakSanitizer (LSan) suppressions for EdgeALPR.
+# Every entry MUST include a '# Justification:' comment on the preceding line and MUST NOT match project code.
+
+# Justification: GStreamer/GLib — GLib GType/GQuark global tables intentionally leaked once per process by libgobject/libglib.
+leak:libglib-2.0.so
+# Justification: GStreamer/GLib — GObject type registration structures retained for process lifetime.
+leak:libgobject-2.0.so
+# Justification: GStreamer — Plugin registry and static element factory metadata cached globally by libgstreamer-1.0.
+leak:libgstreamer-1.0.so
+# Justification: ONNX Runtime — Prebuilt shared library global static registries retained until dlclose/exit.
+leak:libonnxruntime.so

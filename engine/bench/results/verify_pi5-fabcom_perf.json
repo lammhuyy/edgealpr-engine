@@ -1,0 +1,45 @@
+{
+  "schema_type": "verification_run",
+  "schema_version": "1.0.0",
+  "host_name": "pi5-fabcom",
+  "cpu_arch": "aarch64",
+  "tool": "perf",
+  "status": "pass",
+  "timestamp_utc": "2026-12-09T02:56:28Z",
+  "reproduction_command": "./scripts/verify.sh perf --video engine/bench/bench_clip.mkv --duration-sec 5",
+  "hardware": {
+    "cpu_model": "Raspberry Pi 5 Model B Rev 1.0",
+    "cpu_cores": 4,
+    "ram_mb": 8058
+  },
+  "software": {
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.18.60+rpt-rpi-2712",
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+    "onnxruntime_version": "onnxruntime-linux-aarch64-1.23.2",
+    "gstreamer_version": "1.26.2",
+    "git_commit": "2d24e0f"
+  },
+  "project_findings_count": 0,
+  "details": {
+    "preset": "release-ort-gst",
+    "clip": "engine/bench/bench_clip.mkv",
+    "perf_event_paranoid": 1,
+    "counters": {
+      "task_clock_ms": 1870.566,
+      "context_switches": 5409,
+      "cpu_migrations": 3,
+      "page_faults": 15356,
+      "cycles": 4480913581,
+      "instructions": 8082595177,
+      "ipc": 1.8038,
+      "branches": 674668538,
+      "branch_misses": 2578801,
+      "branch_miss_pct": 0.3822,
+      "cache_references": 2669375787,
+      "cache_misses": 18394538,
+      "cache_miss_pct": 0.6891
+    },
+    "perf_record_file": null
+  }
+}

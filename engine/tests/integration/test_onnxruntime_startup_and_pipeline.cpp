@@ -283,6 +283,79 @@ TEST(OnnxRuntimeStartupAndPipelineTest, CliValidatesThreadsAndAbortsOnTamperedPa
     EXPECT_TRUE(bench.contains("rss_kb"));
   }
 
+  // 1b. Valid CLI run with --metrics-json and invalid empty --metrics-json.
+  {
+    const std::filesystem::path metrics_path = tmp_root / "metrics.json";
+    const auto res = run_cli("--config \"" + cfg_path.string() +
+                             "\" --intra-op-threads 2 --duration-sec 1 --metrics-json \"" +
+                             metrics_path.string() + "\"");
+    EXPECT_EQ(res.exit_code, 0) << res.stderr_output;
+    ASSERT_TRUE(std::filesystem::exists(metrics_path));
+    const auto doc = nlohmann::json::parse(read_file_str(metrics_path));
+
+    const auto& run_ctx = doc.at("run_context");
+    EXPECT_EQ(run_ctx.at("mode").get<std::string>(), "on");
+    EXPECT_EQ(run_ctx.at("backend").get<std::string>(), "onnxruntime");
+    EXPECT_TRUE(run_ctx.contains("video_path"));
+
+    const auto& frames = doc.at("frames");
+    for (const char* key : {"produced", "processed", "dropped_total", "dropped_pool_exhausted",
+                            "dropped_q1_overflow", "dropped_infer_error", "dropped_q2_overflow",
+                            "dropped_output_error", "dropped_shutdown"}) {
+      EXPECT_TRUE(frames.contains(key)) << "Missing frames." << key;
+    }
+    EXPECT_TRUE(frames.at("accounting_ok").get<bool>());
+
+    const auto& pool = doc.at("buffer_pool");
+    EXPECT_TRUE(pool.contains("capacity"));
+    EXPECT_EQ(pool.at("in_use_at_shutdown").get<std::uint64_t>(), 0u);
+
+    EXPECT_TRUE(doc.at("capture").contains("errors"));
+    EXPECT_TRUE(doc.at("capture").contains("retries"));
+
+    const auto& rss = doc.at("memory_rss_kb");
+    EXPECT_TRUE(rss.contains("start_kb"));
+    EXPECT_TRUE(rss.contains("end_kb"));
+    EXPECT_TRUE(rss.contains("delta_kb"));
+
+    const auto& queues = doc.at("queues");
+    for (const char* qname : {"q1_cap_to_infer", "q2_infer_to_out", "q_log_writer"}) {
+      ASSERT_TRUE(queues.contains(qname)) << "Missing queues." << qname;
+      const auto& q = queues.at(qname);
+      for (const char* qk :
+           {"enqueued", "dequeued", "dropped", "depth_final", "depth_peak", "capacity"}) {
+        EXPECT_TRUE(q.contains(qk)) << "Missing queues." << qname << "." << qk;
+      }
+    }
+
+    const auto& alpr = doc.at("alpr");
+    for (const char* ak : {"ocr_calls", "ocr_calls_per_frame", "tracks_created",
+                           "tracks_confirmed", "tracks_expired", "tracks_dropped_capacity"}) {
+      EXPECT_TRUE(alpr.contains(ak)) << "Missing alpr." << ak;
+    }
+
+    const auto& lw = doc.at("log_writer");
+    for (const char* lk : {"records_written", "records_dropped", "write_errors"}) {
+      EXPECT_TRUE(lw.contains(lk)) << "Missing log_writer." << lk;
+    }
+
+    EXPECT_TRUE(doc.at("process_timing").contains("cpu_time_sec"));
+    EXPECT_TRUE(doc.at("process_timing").contains("wall_time_sec"));
+
+    const auto& lat = doc.at("latency_us");
+    for (const char* stage : {"stage1_capture", "stage2_inference", "stage3_output", "end_to_end"}) {
+      ASSERT_TRUE(lat.contains(stage)) << "Missing latency_us." << stage;
+      const auto& s = lat.at(stage);
+      for (const char* sk : {"count", "min_us", "p50_us", "p95_us", "p99_us", "max_us"}) {
+        EXPECT_TRUE(s.contains(sk)) << "Missing latency_us." << stage << "." << sk;
+      }
+    }
+
+    const auto empty_res = run_cli("--config \"" + cfg_path.string() + "\" --metrics-json \"\"");
+    EXPECT_EQ(empty_res.exit_code, 1);
+    EXPECT_NE(empty_res.stderr_output.find("metrics-json"), std::string::npos);
+  }
+
   // 2. Invalid --intra-op-threads 0 and > INT_MAX fail with exit code 1.
   {
     const auto res = run_cli("--config \"" + cfg_path.string() +

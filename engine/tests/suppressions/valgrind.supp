@@ -1,0 +1,41 @@
+# Third-party Valgrind memcheck suppressions for EdgeALPR.
+# Every entry MUST include a '# Justification:' comment on the preceding line and MUST NOT match project code.
+
+# Justification: GStreamer/GLib — One-time GType/GObject quark and class-registry allocations retained until process exit.
+{
+   glib_gobject_type_register_once
+   Memcheck:Leak
+   match-leak-kinds: possible,reachable
+   ...
+   fun:g_type_register_*
+}
+
+# Justification: GStreamer/GLib — GLib thread-private and GQuark global tables initialized once by libgstreamer-1.0.
+{
+   gstreamer_gst_init_once
+   Memcheck:Leak
+   match-leak-kinds: possible,reachable
+   ...
+   fun:gst_init*
+}
+
+# Justification: ONNX Runtime — Process-wide Ort::Env and global threadpool/registry allocations held for library lifetime.
+{
+   onnxruntime_global_env_init
+   Memcheck:Leak
+   match-leak-kinds: possible,reachable
+   ...
+   obj:*/libonnxruntime.so*
+}
+
+# Justification: GStreamer/GLib — One-time libglib-2.0 shared-library constructor (call_init) allocation on ARM64 Debian Trixie.
+{
+   glib_lib_constructor_init
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   fun:g_malloc
+   ...
+   obj:*/libglib-2.0.so*
+   fun:call_init*
+}

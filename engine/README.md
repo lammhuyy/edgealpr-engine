@@ -156,13 +156,15 @@ LD_LIBRARY_PATH=/home/fablabnnlh/edgealpr-engine/.sdk/onnxruntime-aarch64/lib \
 ### CLI Options
 
 ```text
-edgealpr_engine --config <path/to/config.json> [--intra-op-threads <N>] [--duration-sec <seconds>] [--fake-latency-ms <ms>] [--help]
+edgealpr_engine --config <path/to/config.json> [--intra-op-threads <N>] [--duration-sec <seconds>] [--fake-latency-ms <ms>] [--benchmark-out <path.json>] [--metrics-json <path.json>] [--help]
 ```
 
-- `--config <path>`: Required Contract D `0.1.0` runtime JSON config (see `configs/skeleton_30fps.json` and `configs/onnxruntime_golden_example.json`).
+- `--config <path>`: Required Contract D runtime JSON config (see `configs/skeleton_30fps.json` and `configs/onnxruntime_golden_example.json`).
 - `--intra-op-threads <N>`: Positive integer CPU thread count for ONNX Runtime (`>= 1`, default `1`).
-- `--duration-sec <N>`: Optional positive integer run duration before clean shutdown (otherwise runs until `SIGINT`).
+- `--duration-sec <N>`: Optional positive integer run duration before clean shutdown (otherwise runs until `SIGINT` or file EOS).
 - `--fake-latency-ms <N>`: Optional simulated per-frame latency in milliseconds when `backend.type == "fake"`.
+- `--benchmark-out <path.json>`: Optional summary benchmark JSON output.
+- `--metrics-json <path.json>`: Optional full shutdown `PipelineMetrics` JSON output serialized via `nlohmann/json` after `pipeline->stop()`.
 
 ### Exit Codes
 
@@ -193,4 +195,33 @@ LD_LIBRARY_PATH=/path/to/onnxruntime-aarch64/lib \
   ./edgealpr_engine --config /path/to/config.json --intra-op-threads 4 --duration-sec 5
 ```
 
-Or build and test directly on the Raspberry Pi 5 (native `aarch64`) using the `debug-ort` or `release-ort` preset with `ONNXRUNTIME_ROOT` pointing to the `aarch64` ONNX Runtime SDK and `EDGEALPR_GOLDEN_FIXTURE_DIR` pointing to the copied golden fixture.
+Or build and test directly on the Raspberry Pi 5 (native `aarch64`) using the `debug-ort` or `release-ort-gst` preset (`./engine/scripts/test.sh release-ort-gst` automatically selects `.sdk/onnxruntime-aarch64` on `aarch64`).
+
+---
+
+## 7. Verification & Benchmarking
+
+Run from the monorepo root (`/home/fablabnnlh/edgealpr-engine`):
+
+- **Raspberry Pi 5 Prerequisites**:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    cmake g++ pkg-config python3 valgrind linux-perf \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+  sudo sysctl -w kernel.perf_event_paranoid=1
+  ```
+- **Dual-Mode Benchmark (`ocr.gating: on` vs `off`, warm-up excluded)**:
+  ```bash
+  ./scripts/bench.sh --config engine/bench/bench_config.json --video engine/bench/bench_clip.mkv --ground-truth engine/bench/ground_truth.json --warmup-sec 5 --out-dir engine/bench/results
+  ```
+- **Verification Runs** (`sanitizers` delegates strictly to `engine/scripts/test.sh`; third-party suppressions in [tests/suppressions/](tests/suppressions/)):
+  ```bash
+  ./scripts/verify.sh sanitizers --out-dir engine/bench/results
+  ./scripts/verify.sh valgrind --duration-sec 3 --out-dir engine/bench/results
+  ./scripts/verify.sh perf --duration-sec 5 --out-dir engine/bench/results
+  ```
+- **Report Regeneration** (no engine rebuilds, `stdlib`-only Python 3):
+  ```bash
+  python3 ./scripts/render_report.py --results-dir engine/bench/results --suppressions-dir engine/tests/suppressions --output docs/benchmark-report.md
+  ```

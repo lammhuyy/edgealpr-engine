@@ -1,0 +1,184 @@
+{
+  "schema_type": "benchmark_run",
+  "schema_version": "1.0.0",
+  "host_name": "sandbox",
+  "cpu_arch": "x86_64",
+  "backend": "onnxruntime",
+  "gating_mode": "off",
+  "timestamp_utc": "2026-12-08T18:39:17Z",
+  "reproduction_command": "./scripts/bench.sh --config engine/bench/bench_config.json --video engine/bench/bench_clip.mkv --warmup-sec 5 --intra-op-threads 1 --ground-truth engine/bench/ground_truth.json",
+  "hardware": {
+    "cpu_model": "Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz",
+    "cpu_cores": 20,
+    "ram_mb": 31878
+  },
+  "software": {
+    "os": "Ubuntu 26.04.1 LTS",
+    "kernel": "7.0.0-44-generic",
+    "compiler": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "onnxruntime_version": "onnxruntime-linux-x64-1.23.2",
+    "gstreamer_version": "1.28.2",
+    "git_commit": "2d24e0f"
+  },
+  "clip": {
+    "path": "/home/fablabnnlh/edgealpr-engine/engine/bench/bench_clip.mkv",
+    "name": "bench_clip.mkv",
+    "ground_truth_path": "/home/fablabnnlh/edgealpr-engine/engine/bench/ground_truth.json"
+  },
+  "warmup": {
+    "warmup_sec": 5,
+    "method": "untimed_warmup_pass_discarded"
+  },
+  "metrics": {
+    "frames_produced": 300,
+    "frames_processed": 300,
+    "sustained_fps": 464.4,
+    "wall_time_sec": 0.646,
+    "cpu_time_sec": 0.7122,
+    "process_cpu_pct": 110.25,
+    "host_cpu_total_pct": 6.64,
+    "cpu_per_core_pct": [
+      {
+        "core": 0,
+        "util_pct": 87.36
+      },
+      {
+        "core": 1,
+        "util_pct": 9.2
+      },
+      {
+        "core": 2,
+        "util_pct": 1.16
+      },
+      {
+        "core": 3,
+        "util_pct": 3.49
+      },
+      {
+        "core": 4,
+        "util_pct": 0.0
+      },
+      {
+        "core": 5,
+        "util_pct": 4.65
+      },
+      {
+        "core": 6,
+        "util_pct": 1.14
+      },
+      {
+        "core": 7,
+        "util_pct": 8.14
+      },
+      {
+        "core": 8,
+        "util_pct": 1.16
+      },
+      {
+        "core": 9,
+        "util_pct": 1.16
+      },
+      {
+        "core": 10,
+        "util_pct": 0.0
+      },
+      {
+        "core": 11,
+        "util_pct": 1.15
+      },
+      {
+        "core": 12,
+        "util_pct": 1.14
+      },
+      {
+        "core": 13,
+        "util_pct": 0.0
+      },
+      {
+        "core": 14,
+        "util_pct": 2.33
+      },
+      {
+        "core": 15,
+        "util_pct": 0.0
+      },
+      {
+        "core": 16,
+        "util_pct": 4.6
+      },
+      {
+        "core": 17,
+        "util_pct": 0.0
+      },
+      {
+        "core": 18,
+        "util_pct": 1.15
+      },
+      {
+        "core": 19,
+        "util_pct": 3.49
+      }
+    ],
+    "peak_rss_kb": 266568,
+    "peak_rss_source": "proc_status_vmhwm",
+    "latency_ms": {
+      "end_to_end": {
+        "count": 300,
+        "min": 0.3549,
+        "p50": 0.3973,
+        "p95": 0.471,
+        "p99": 0.5816,
+        "max": 0.6997
+      },
+      "stage1_capture": {
+        "count": 300,
+        "min": 0.2064,
+        "p50": 0.2109,
+        "p95": 0.2232,
+        "p99": 0.2396,
+        "max": 0.2488
+      },
+      "stage2_inference": {
+        "count": 300,
+        "min": 0.114,
+        "p50": 0.13,
+        "p95": 0.1741,
+        "p99": 0.2519,
+        "max": 0.3505
+      },
+      "stage3_output": {
+        "count": 300,
+        "min": 0.002,
+        "p50": 0.0046,
+        "p95": 0.0056,
+        "p99": 0.0056,
+        "max": 0.0116
+      }
+    },
+    "drops": {
+      "total": 0,
+      "pool_exhausted": 0,
+      "q1_overflow": 0,
+      "infer_error": 0,
+      "q2_overflow": 0,
+      "output_error": 0,
+      "shutdown": 0,
+      "tracks_capacity": 0,
+      "log_queue": 0
+    },
+    "ocr": {
+      "calls": 900,
+      "frames_processed": 300,
+      "calls_per_frame": 3.0
+    },
+    "accuracy": {
+      "matched": 1,
+      "total": 3,
+      "rate": 0.3333,
+      "observed_plates": [
+        "75"
+      ]
+    },
+    "jsonl_valid_lines": 300
+  }
+}

@@ -53,6 +53,16 @@
       }
     },
     {
+      "name": "tsan-ort",
+      "displayName": "TSan + ONNX Runtime",
+      "inherits": "tsan",
+      "description": "ThreadSanitizer build with ONNX Runtime CPU backend enabled",
+      "binaryDir": "${sourceDir}/build/tsan-ort",
+      "cacheVariables": {
+        "EDGEALPR_ENABLE_ONNXRUNTIME": "ON"
+      }
+    },
+    {
       "name": "aarch64-cross",
       "displayName": "ARM64 (aarch64-linux-gnu) Cross-Compile",
       "description": "Cross-compile preset targeting Raspberry Pi 5 (aarch64)",
@@ -173,6 +183,10 @@
       "configurePreset": "tsan"
     },
     {
+      "name": "tsan-ort",
+      "configurePreset": "tsan-ort"
+    },
+    {
       "name": "aarch64-cross",
       "configurePreset": "aarch64-cross"
     },
@@ -238,6 +252,13 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan-ort",
+      "configurePreset": "tsan-ort",
       "output": {
         "outputOnFailure": true
       }
